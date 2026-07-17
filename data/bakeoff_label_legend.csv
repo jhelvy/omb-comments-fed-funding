@@ -1,0 +1,6 @@
+field,allowed_values
+stance,oppose | support | mixed | unclear
+commenter_type,individual | researcher_academic | student | healthcare | industry_business | nonprofit_advocacy | government | other
+primary_concern,political_review | termination | funding_cuts | foreign_collaboration | cost_restrictions | dei_gender | admin_burden | other
+personal_impact,TRUE | FALSE
+intensity,mild | moderate | strong

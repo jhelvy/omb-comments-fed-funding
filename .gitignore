@@ -2,20 +2,33 @@
 .env
 .Renviron
 
-# Raw comment collection (huge; still being scraped). Currently a symlink to
-# ~/Downloads/omb/comments during the interim; will become a real folder later,
-# either way kept out of git.
+# Raw comment collection (huge; ~52k .rds files). A real folder living in the
+# repo, kept out of git — synced/hosted separately (see README, pCloud).
 comments
 comments/
 
+# Scrape + enumeration logs (large; regenerated on each run).
+logs/
+
 # Scraper's own combined outputs (regenerable, potentially large)
 comments_full.csv
+comments_full.rds
 
 # Large consolidated / derived data — hosted separately (see README, pCloud).
 # The small summary_*.csv files in data/ ARE committed.
 data/comments_full.parquet
 data/comments_full.rds
 data/comments_analyzed.parquet
+
+# LLM classification outputs + resumable batch checkpoints.
+# NOTE: the hand-label sheets (data/bakeoff_label_<field>.csv and
+# data/bakeoff_adjudicate_<field>.csv) + data/bakeoff_label_legend.csv ARE
+# committed — only the regenerable comparison/meta/checkpoint files are ignored.
+data/comments_llm*.parquet
+data/classify_batch*.json
+data/bakeoff_*.json
+data/bakeoff_comparison.parquet
+data/bakeoff_meta.csv
 
 # R artifacts
 .Rhistory

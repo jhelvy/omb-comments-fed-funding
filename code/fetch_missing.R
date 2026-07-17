@@ -13,7 +13,7 @@ dotenv::load_dot_env(".env"); api_key <- Sys.getenv("REGULATIONS_API_KEY")
 output_dir <- "comments"
 
 # Gather failed IDs from all run logs, minus any already saved.
-logs <- list.files(pattern = "^run\\.log")
+logs <- list.files("logs", pattern = "^run\\.log", full.names = TRUE)
 failed <- unique(unlist(lapply(logs, function(f) {
   ln <- grep("WARN: failed for", readLines(f, warn = FALSE), value = TRUE)
   regmatches(ln, regexpr("OMB-[0-9-]+", ln))
