@@ -36,6 +36,36 @@ dir.create("plots", showWarnings = FALSE)
 d <- read_parquet("data/comments_full.parquet")
 txt <- tolower(d$comment_clean) # cleaned, lowercased text for matching
 
+# Duplicate/template detection, same normalization as code/classify_common.R.
+# Every comment is bucketed for the results summaries below:
+#   "form letter"     — text shared verbatim by >= FORM_LETTER_MIN comments
+#   "attachment stub" — no text, or text just points to an attached file
+#   "original"        — everything else (individually written)
+FORM_LETTER_MIN <- 10 # keep in sync with classify_common.R
+d <- d |>
+  mutate(dup_key = str_squish(tolower(comment_clean))) |>
+  group_by(dup_key) |>
+  mutate(n_copies = n()) |>
+  ungroup() |>
+  mutate(
+    is_unique_text = !duplicated(dup_key) & nzchar(dup_key),
+    comment_kind = case_when(
+      !nzchar(dup_key) |
+        str_detect(dup_key, "^(please )?see (the )?attached") ~ "attachment stub",
+      n_copies >= FORM_LETTER_MIN ~ "form letter",
+      TRUE ~ "original"
+    ),
+    comment_kind = factor(
+      comment_kind,
+      levels = c("original", "form letter", "attachment stub")
+    )
+  )
+kind_cols <- c(
+  "original" = "#2166ac",
+  "form letter" = "#e08214",
+  "attachment stub" = "grey65"
+)
+
 theme_omb <- theme_minimal(base_size = 13) +
   theme(
     plot.title = element_text(face = "bold"),
@@ -104,7 +134,9 @@ overview <- tibble(
     "Comments analyzed",
     "Date range (posted)",
     "Median length (words)",
-    "Cite a specific 200.xxx section"
+    "Cite a specific 200.xxx section",
+    sprintf("Form-letter copies (text shared ≥%d×)", FORM_LETTER_MIN),
+    "Attachment stubs (text in attached file)"
   ),
   Value = c(
     format(n_total, big.mark = ","),
@@ -114,6 +146,16 @@ overview <- tibble(
       "%s (%.0f%%)",
       format(sum(str_detect(txt, "\\b200\\.\\d{3}\\b")), big.mark = ","),
       100 * mean(str_detect(txt, "\\b200\\.\\d{3}\\b"))
+    ),
+    sprintf(
+      "%s (%.1f%%)",
+      format(sum(d$comment_kind == "form letter"), big.mark = ","),
+      100 * mean(d$comment_kind == "form letter")
+    ),
+    sprintf(
+      "%s (%.1f%%)",
+      format(sum(d$comment_kind == "attachment stub"), big.mark = ","),
+      100 * mean(d$comment_kind == "attachment stub")
     )
   )
 )
@@ -136,26 +178,139 @@ save_plot(p_time, "01_comments_over_time.png")
 ```
 
 ```{r length}
-p_len <- d |>
-  filter(n_word > 0, n_word <= quantile(n_word, 0.99, na.rm = TRUE)) |>
+len_d <- d |>
+  filter(n_word > 0, n_word <= quantile(n_word, 0.99, na.rm = TRUE))
+
+# The vertical spikes are single mass-mailed texts piling up at one exact word
+# count — label the biggest ones.
+spikes <- len_d |>
+  filter(n_copies >= 300) |>
+  distinct(dup_key, n_word, n_copies) |>
+  arrange(desc(n_copies)) |>
+  mutate(
+    label = case_when(
+      str_detect(dup_key, "^see attached") ~
+        sprintf("“See attached file(s)” stubs (%s)",
+                format(n_copies, big.mark = ",", trim = TRUE)),
+      str_detect(dup_key, "^i support the office of management") ~
+        sprintf("pro-rule form letter (%s copies)",
+                format(n_copies, big.mark = ",", trim = TRUE)),
+      str_detect(dup_key, "i support nasa") ~
+        sprintf("pro-NASA form letter (%s copies)",
+                format(n_copies, big.mark = ",", trim = TRUE)),
+      TRUE ~ sprintf("form letter (%s copies)", format(n_copies, big.mark = ",", trim = TRUE))
+    )
+  )
+# stagger label heights just under the tallest bar
+hist_counts <- hist(len_d$n_word, breaks = 60, plot = FALSE)$counts
+spikes$y_lab <- max(hist_counts) * seq(0.97, by = -0.09, length.out = nrow(spikes))
+
+p_len <- len_d |>
   ggplot(aes(n_word)) +
-  geom_histogram(bins = 60, fill = "#2166ac") +
+  geom_histogram(aes(fill = comment_kind), bins = 60) +
+  geom_vline(
+    data = spikes, aes(xintercept = n_word),
+    linetype = "dashed", color = "grey40", linewidth = 0.3
+  ) +
+  geom_text(
+    data = spikes, aes(x = n_word + 10, y = y_lab, label = label),
+    hjust = 0, size = 3.3, color = "grey20"
+  ) +
+  scale_fill_manual(values = kind_cols, name = NULL) +
   labs(
     title = "Comment length distribution",
     subtitle = paste0(
       "Median = ",
       median(d$n_word, na.rm = TRUE),
-      " words (99th percentile trimmed)"
+      " words (99th percentile trimmed). The spikes are mass-mailed templates."
     ),
     x = "Words per comment",
     y = "Comments"
   ) +
-  theme(axis.title.y = element_text())
+  theme(axis.title.y = element_text(), legend.position = c(0.85, 0.5))
 save_plot(p_len, "05_comment_length.png", h = 5)
 ```
 
 Most comments are short, personal statements, with a long tail of detailed,
-multi-section submissions from organizations and researchers.
+multi-section submissions from organizations and researchers. The isolated
+spikes are not organic: each one is a **single template** submitted verbatim
+hundreds or thousands of times (annotated above; details in the next section).
+
+## Form letters and duplicate comments
+
+Mass comment campaigns leave many submissions with **identical text**. To
+measure this, comments are grouped on text that matches exactly after
+lowercasing and collapsing whitespace — the same key the LLM pipeline
+(`code/classify_common.R`) uses, so each unique text is classified once and its
+label reused for every copy. The matching is deliberately *not* fuzzy: lightly
+edited template variants often add personal details that change what the
+comment says, so they count as distinct texts.
+
+```{r duplicates}
+# dup_key / n_copies / is_unique_text / comment_kind are computed in setup so
+# every chart and summary in this report can use them.
+n_unique <- sum(d$is_unique_text)
+n_copies_of_repeats <- d |>
+  filter(nzchar(dup_key), n_copies > 1) |>
+  nrow()
+n_repeat_texts <- d |>
+  filter(is_unique_text, n_copies > 1) |>
+  nrow()
+
+tibble(
+  Metric = c(
+    "Comments",
+    "Unique texts",
+    "Texts appearing more than once",
+    "Comments sharing a repeated text"
+  ),
+  Value = c(
+    format(n_total, big.mark = ","),
+    format(n_unique, big.mark = ","),
+    format(n_repeat_texts, big.mark = ","),
+    sprintf(
+      "%s (%.1f%%)",
+      format(n_copies_of_repeats, big.mark = ","),
+      100 * n_copies_of_repeats / n_total
+    )
+  )
+) |>
+  kable()
+```
+
+Every comment is bucketed into one of three kinds, used throughout the results
+summaries below. Form letters are worth counting — they measure campaign reach —
+but they are **not independent voices**: one organization wrote the text and
+many people clicked submit. Summaries that treat 2,381 copies of one letter as
+2,381 data points overstate what was actually written, so this report breaks
+them out as their own category.
+
+```{r comment-kinds}
+d |>
+  count(comment_kind, name = "Comments") |>
+  mutate(`%` = round(100 * Comments / sum(Comments), 1)) |>
+  rename(Kind = comment_kind) |>
+  kable(format.args = list(big.mark = ","))
+```
+
+```{r top-templates}
+d |>
+  filter(is_unique_text, n_copies >= 50) |>
+  arrange(desc(n_copies)) |>
+  transmute(
+    Copies = format(n_copies, big.mark = ","),
+    Kind = comment_kind,
+    `Text (truncated)` = str_trunc(str_squish(comment_clean), 160)
+  ) |>
+  kable()
+```
+
+Two of the repeated texts are not campaign templates: *"See attached file(s)"*
+and its variants are submission stubs whose substance lives in an attachment
+(handled separately), and *"[Draft]"*-prefixed copies look like an
+organization's staged submissions. The rest are genuine form letters — and the
+single most-copied text in the docket is the **pro-rule support template**
+(thousands of verbatim copies), a point picked up in the stance section below.
 
 ## Which sections of the rule do commenters cite?
 
@@ -325,6 +480,10 @@ oppose_rx <- paste(
 )
 support_rx <- paste(
   "support (this|the) (rule|proposed|proposal|change|regulation|reform)",
+  # the dominant pro-rule form letter: "I support the Office of Management and
+  # Budget's proposed reforms ... I encourage OMB to finalize these reforms"
+  "support the (office of management and budget|omb)[’']?s? proposed",
+  "(encourage|urge) (the )?omb to finalize",
   "in favor of (this|the) (rule|proposal|change)",
   "\\bi (strongly )?support the propos",
   "applaud",
@@ -457,8 +616,86 @@ stance_summary |>
 ```
 
 Comments run overwhelmingly **against** the rule, consistent with an organized
-response from the research and university community. Explicit support is
-negligible.
+response from the research and university community. Most of the support that
+does exist is a single mass-mailed form letter, as the breakdown below shows.
+
+### Stance by comment kind
+
+Raw stance counts mix individually written comments with mass-mailed templates.
+Splitting them shows where each stance actually comes from:
+
+```{r stance-by-kind}
+stance_kind <- d |>
+  count(stance, comment_kind) |>
+  tidyr::pivot_wider(
+    names_from = comment_kind,
+    values_from = n,
+    values_fill = 0
+  ) |>
+  mutate(Total = original + `form letter` + `attachment stub`) |>
+  arrange(desc(Total))
+
+stance_kind |>
+  rename(Stance = stance) |>
+  kable(format.args = list(big.mark = ","))
+
+p_stance_kind <- d |>
+  mutate(
+    stance = factor(stance, levels = rev(c("oppose", "mixed", "unclear", "support")))
+  ) |>
+  count(stance, comment_kind) |>
+  ggplot(aes(n, stance, fill = comment_kind)) +
+  geom_col() +
+  scale_fill_manual(values = kind_cols, name = NULL) +
+  scale_x_continuous(labels = scales::comma, expand = expansion(mult = c(0, 0.05))) +
+  labs(
+    title = "Stance by comment kind",
+    subtitle = "Form letters dominate the support column; opposition is mostly original text",
+    x = "Comments",
+    y = NULL
+  )
+save_plot(p_stance_kind, "07_stance_by_kind.png", w = 9, h = 4)
+```
+
+### Stance among unique texts
+
+Because form letters repeat one text thousands of times, raw comment counts
+and *unique-text* counts answer different questions: the first measures how
+many people wrote in, the second how many distinct messages were written.
+
+```{r stance-unique}
+stance_both <- d |>
+  count(stance, name = "comments") |>
+  left_join(
+    d |> filter(is_unique_text) |> count(stance, name = "unique_texts"),
+    by = "stance"
+  ) |>
+  mutate(
+    `% of comments` = round(100 * comments / sum(comments), 1),
+    `% of unique texts` = round(100 * unique_texts / sum(unique_texts), 1)
+  ) |>
+  arrange(desc(comments))
+
+stance_both |>
+  rename(Stance = stance, Comments = comments, `Unique texts` = unique_texts) |>
+  kable(format.args = list(big.mark = ","))
+
+# How much of the support column is one form letter?
+support_top <- d |>
+  filter(stance == "support", is_unique_text) |>
+  slice_max(n_copies, n = 1, with_ties = FALSE)
+n_support <- sum(d$stance == "support")
+```
+
+The asymmetry is stark on the support side: of the
+`r format(n_support, big.mark = ",")` comments scored as supporting the rule,
+`r format(support_top$n_copies, big.mark = ",")`
+(`r sprintf("%.0f%%", 100 * support_top$n_copies / n_support)`) are **verbatim
+copies of a single form letter** praising the reforms as fraud-prevention.
+Counting each distinct message once, support shrinks to
+`r format(stance_both$unique_texts[stance_both$stance == "support"], big.mark = ",")`
+unique texts — opposition dominates even more among people who wrote their own
+words.
 
 ```{r stance-by-citation}
 p_sc <- d |>
@@ -511,7 +748,10 @@ analyzed <- bind_cols(
       neg_tone,
       pos_tone,
       stance_basis,
-      stance
+      stance,
+      n_copies,
+      is_unique_text,
+      comment_kind
     ),
   sec_flags,
   topic_flags
@@ -525,6 +765,7 @@ write_parquet(analyzed, "data/comments_analyzed.parquet")
 readr::write_csv(section_summary, "data/summary_sections.csv")
 readr::write_csv(topic_summary, "data/summary_topics.csv")
 readr::write_csv(stance_summary, "data/summary_stance.csv")
+readr::write_csv(stance_kind, "data/summary_stance_by_kind.csv")
 ```
 
 ## Reproducing this report

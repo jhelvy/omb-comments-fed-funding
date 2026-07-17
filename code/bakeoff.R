@@ -25,7 +25,9 @@ mode <- Sys.getenv("BAKEOFF_MODE", "realtime")
 comparison_path <- "data/bakeoff_comparison.parquet"
 pred_cols <- c("id", paste0(rep(CLASSIFY_FIELDS, each = 2), c("_haiku", "_4omini")))
 
-full <- prep_comments()   # id, text, ...
+# dedup = FALSE: the bake-off sample was drawn from the full (non-deduped)
+# corpus; keep it that way so seed 123 reproduces the same sheets.
+full <- prep_comments(dedup = FALSE)   # id, text, ...
 
 # --- decide what to reuse vs. classify new ----------------------------------
 prior <- if (file.exists(comparison_path)) {

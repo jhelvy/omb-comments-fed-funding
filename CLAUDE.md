@@ -28,12 +28,48 @@ re-fetched). No full redownload is ever needed.
 ## Current Status (handoff)
 
 - **Scrape:** 52,302 of 52,312 on disk (10 pending via `fetch_missing.R`).
-  `comments_full.rds/.csv` at root are current (Jul 17); `data/comments_full.parquet`
-  is older (Jul 16) — **re-run `code/consolidate.R`** to refresh it, then re-render `index.qmd`.
-- **Bake-off:** sheets generated, **0 rows labeled yet**. Fill `your_<field>` in
-  `data/bakeoff_adjudicate_<field>.csv` (214 disagreement rows total; allowed values
-  in `data/bakeoff_label_legend.csv`), then `Rscript code/score_bakeoff.R` for the
-  per-field winner. Then fold the chosen model's LLM fields into the report + blog.
+  `data/comments_full.parquet` refreshed Jul 17 (52,302 rows); `index.qmd` re-rendered.
+- **Bake-off scored (Jul 17):** Haiku wins every field EXCEPT stance.
+  Full 300-row hand-labeled stance sample: **4o-mini 97.3% vs Haiku 94.7%**;
+  both caught all 15 true-support rows, but Haiku produced 5 false "support"
+  (4o-mini 2) — false support inflates the rare category of interest. Other
+  fields (disagreement rows only): commenter_type Haiku 30/41; personal_impact
+  47/49; intensity 56/65; primary_concern 21 vs 17. Taxonomy updated per
+  hand-labels: added `unscientific_ideological` (primary_concern) and `unclear`
+  (commenter_type, intensity).
+- **DECISION (Jul 17): run 4o-mini ONLY for now** (stance is the core question and
+  it wins there); re-evaluate with a Haiku run later if the other fields are needed
+  — `merge_llm.R` is ready for that hybrid. Full 4o-mini batch run LAUNCHED
+  Jul 17 evening (45,112 unique texts → `data/comments_llm_openai.parquet`,
+  expanded to all 52,294 ids with `rep_id`/`n_copies`/`form_letter`). Resumable:
+  progress checkpoints to `data/classify_batch_openai.json` — re-run the same
+  command if interrupted.
+- **Dedup (Jul 17):** identical texts (form letters) are classified ONCE.
+  `dedup_key()`/`dedup_map()` in `classify_common.R`; `prep_comments()` dedups by
+  default (bakeoff.R pins `dedup = FALSE` to keep its frozen sample). 52,294
+  non-empty comments → 45,112 unique texts. Biggest template: the pro-OMB support
+  letter, 2,381 verbatim copies (most of all "support" comments). `index.qmd` has a
+  "Form letters and duplicate comments" section + unique-text stance table.
+- **Heuristic fix (Jul 17):** the keyword stance regex scored the 2,381-copy
+  pro-OMB template "unclear" (zero hits) — support was undercounted ~3x. Added its
+  phrasings ("support the OMB's proposed", "encourage omb to finalize") to
+  `support_rx` in `index.qmd`. LLM stance will supersede this anyway.
+- **Comment kinds (Jul 17):** every comment is bucketed `original` / `form letter`
+  (text shared verbatim by ≥ FORM_LETTER_MIN = 10 comments) / `attachment stub`
+  ("see attached" + empty texts). Computed in `index.qmd` setup; `classify_comments.R`
+  writes a `form_letter` flag; results summaries split stance by kind (form letters
+  are campaign reach, not independent voices). Threshold constant lives in
+  `classify_common.R` (`FORM_LETTER_MIN`) and is duplicated in `index.qmd` setup.
+- **Cost plan for full ~500k (when fully posted):** dedup makes this cheap — the
+  ~444k unposted are mass form-letter campaigns, so unique texts should grow far
+  less than 10x. Current 45k unique ≈ 34M input + 4M output tokens. Batch prices:
+  Haiku 4.5 ~$25/run, GPT-4o-mini ~$4/run, Sonnet ~$80/run. Plan: hybrid (both
+  cheap models; stance from 4o-mini, rest Haiku); optionally escalate only
+  model-disagreement rows to Sonnet (~10% of rows, ~$10) instead of ever running a
+  big model on everything.
+- **Next:** full classify runs (both providers), merge (stance from openai, rest
+  from Haiku), hand-check labels of the ~15 templates with ≥50 copies, fold LLM
+  fields into report + blog.
 - **Rolling release:** don't re-scrape yet; run `code/update.R` when a new batch posts.
 
 ## Key Files
@@ -49,6 +85,7 @@ All R scripts live in `code/` and are run from the **project root**
 - `code/classify_common.R` — shared taxonomy/prompt/chat builder for the LLM scripts
 - `code/classify_comments.R` — LLM batch classify (`PROVIDER` toggle: Haiku 4.5 / GPT-4o-mini) → `data/comments_llm_<provider>.parquet`
 - `code/bakeoff.R` — Haiku vs GPT-4o-mini on one fixed sample; writes per-field label + adjudicate sheets
+- `code/merge_llm.R` — combines the two full runs per the bake-off verdict (stance from 4o-mini, everything else from Haiku) → `data/comments_llm.parquet`
 - `code/score_bakeoff.R` — per-field accuracy of each model vs your hand labels
 - `index.qmd` — reproducible analysis report (sections/topics/stance); works from `data/comments_full.parquet`, renders to `index.html`
 - `.env` — holds `REGULATIONS_API_KEY` and `ANTHROPIC_API_KEY` (never commit this)

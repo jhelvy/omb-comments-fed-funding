@@ -26,12 +26,13 @@ classify_type <- type_object(
   ),
   commenter_type = type_enum(
     c("individual", "researcher_academic", "student", "healthcare",
-      "industry_business", "nonprofit_advocacy", "government", "other"),
-    "Who the commenter appears to be, based on how they self-identify. 'individual' = a private citizen with no stated professional affiliation to the topic."
+      "industry_business", "nonprofit_advocacy", "government", "other", "unclear"),
+    "Who the commenter appears to be, based on how they self-identify. 'individual' = a private citizen with no stated professional affiliation to the topic; 'unclear' = the text gives no basis to tell (e.g. a bare name or attachment stub)."
   ),
   primary_concern = type_enum(
     c("political_review", "termination", "funding_cuts", "foreign_collaboration",
-      "cost_restrictions", "dei_gender", "admin_burden", "other"),
+      "cost_restrictions", "dei_gender", "unscientific_ideological",
+      "admin_burden", "other"),
     paste(
       "The single provision the comment focuses on most:",
       "political_review = political/appointee override of merit/peer review (§200.205);",
@@ -40,6 +41,7 @@ classify_type <- type_object(
       "foreign_collaboration = limits on international collaboration (§200.220);",
       "cost_restrictions = limits on publication/conference/membership/indirect costs;",
       "dei_gender = DEI, gender, or abortion-related restrictions;",
+      "unscientific_ideological = the rule injects ideology/politics into science or is anti-science, argued in general terms rather than about one provision;",
       "admin_burden = paperwork/compliance/administrative burden."
     )
   ),
@@ -51,8 +53,8 @@ classify_type <- type_object(
     required = FALSE
   ),
   intensity = type_enum(
-    c("mild", "moderate", "strong"),
-    "How strongly the stance is expressed, from measured (mild) to impassioned/absolute (strong)."
+    c("mild", "moderate", "strong", "unclear"),
+    "How strongly the stance is expressed, from measured (mild) to impassioned/absolute (strong). 'unclear' = no discernible stance to rate."
   )
 )
 
@@ -82,12 +84,43 @@ classify_system_prompt <- paste(
 
 # --- helpers ----------------------------------------------------------------
 
-# Load comments and truncate long ones to bound token cost.
+# A "form letter" is any text shared verbatim by at least this many comments.
+# Used to bucket results summaries (index.qmd keeps a copy in sync).
+FORM_LETTER_MIN <- 10L
+
+# Normalize text for duplicate detection: case- and whitespace-insensitive,
+# otherwise exact. Deliberately NOT fuzzy — template variants with personal
+# additions can differ on fields like personal_impact, so they are classified
+# individually.
+dedup_key <- function(x) trimws(gsub("[[:space:]]+", " ", tolower(x)))
+
+# id -> representative id for every comment sharing the same normalized text.
+# Deterministic (representative = lowest id in the group), so it never needs to
+# be stored: the same parquet always yields the same map.
+dedup_map <- function(parquet = "data/comments_full.parquet") {
+  read_parquet(parquet, col_select = c("id", "comment_clean")) |>
+    filter(nzchar(comment_clean)) |>
+    mutate(key = dedup_key(comment_clean)) |>
+    group_by(key) |>
+    mutate(rep_id = min(id), n_copies = n()) |>
+    ungroup() |>
+    select(id, rep_id, n_copies)
+}
+
+# Load comments and truncate long ones to bound token cost. With dedup = TRUE
+# (the default), returns one row per unique normalized text — the
+# representative comment — with `n_copies` saying how many comments share it.
+# Join classification results back to all ids via dedup_map().
 prep_comments <- function(parquet = "data/comments_full.parquet",
-                          max_chars = 8000L) {
-  read_parquet(parquet) |>
+                          max_chars = 8000L, dedup = TRUE) {
+  d <- read_parquet(parquet) |>
     filter(nzchar(comment_clean)) |>
     mutate(text = str_trunc(comment_clean, max_chars, ellipsis = " [...]"))
+  if (!dedup) return(d)
+  d |>
+    inner_join(dedup_map(parquet), by = "id") |>
+    filter(id == rep_id) |>
+    select(-rep_id)
 }
 
 # ellmer's batch/parallel functions want a *list* of prompts, not a vector.

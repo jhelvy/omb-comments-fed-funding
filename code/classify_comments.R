@@ -26,6 +26,9 @@ provider <- Sys.getenv("PROVIDER", "anthropic")
 test_n   <- suppressWarnings(as.integer(Sys.getenv("CLASSIFY_N", "25")))
 if (is.na(test_n)) test_n <- 25L
 
+# Dedup: identical comments (mass form letters) are classified ONCE — the
+# representative row carries n_copies; results are expanded back to every
+# comment id at the end via dedup_map().
 d <- prep_comments()
 
 batch_path  <- sprintf("data/classify_batch_%s.json", provider)
@@ -39,8 +42,9 @@ if (test_n > 0 && test_n < nrow(d)) {
   message(sprintf("[%s] TEST MODE: %s comments. Set CLASSIFY_N=0 for the full run.",
                   provider, test_n))
 } else {
-  message(sprintf("[%s] FULL RUN: %s comments.",
-                  provider, format(nrow(d), big.mark = ",")))
+  message(sprintf("[%s] FULL RUN: %s unique texts (covering %s comments).",
+                  provider, format(nrow(d), big.mark = ","),
+                  format(sum(d$n_copies), big.mark = ",")))
 }
 
 chat    <- build_chat(provider)
@@ -52,13 +56,23 @@ res <- batch_chat_structured(
   include_tokens = TRUE, include_cost = TRUE
 )
 
-out <- bind_cols(tibble(id = d$id), as_tibble(res))
+res_unique <- bind_cols(tibble(rep_id = d$id), as_tibble(res))
+
+# Expand unique-text results back to one row per comment id. Every comment
+# inherits its representative's classification; n_copies flags form letters.
+out <- dedup_map() |>
+  inner_join(res_unique, by = "rep_id") |>
+  mutate(form_letter = n_copies >= FORM_LETTER_MIN) |>
+  relocate(id, rep_id, n_copies, form_letter)
 write_parquet(out, out_parquet)
 
-message(sprintf("\nWrote %s classified comments to %s.", nrow(out), out_parquet))
-if ("cost" %in% names(out)) {
-  message(sprintf("Total cost: $%.2f", sum(out$cost, na.rm = TRUE)))
+message(sprintf("\nWrote %s comments (%s unique texts classified) to %s.",
+                format(nrow(out), big.mark = ","),
+                format(nrow(res_unique), big.mark = ","), out_parquet))
+if ("cost" %in% names(res_unique)) {
+  message(sprintf("Total cost: $%.2f", sum(res_unique$cost, na.rm = TRUE)))
 }
-cat("\n--- stance ---\n");          print(count(out, stance, sort = TRUE))
+cat("\n--- stance (split by form letter) ---\n")
+print(count(out, stance, form_letter, sort = TRUE))
 cat("\n--- commenter_type ---\n");  print(count(out, commenter_type, sort = TRUE))
 cat("\n--- primary_concern ---\n"); print(count(out, primary_concern, sort = TRUE))
