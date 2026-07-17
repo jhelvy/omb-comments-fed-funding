@@ -1,0 +1,33 @@
+# Secrets — never commit
+.env
+.Renviron
+
+# Raw comment collection (huge; still being scraped). Currently a symlink to
+# ~/Downloads/omb/comments during the interim; will become a real folder later,
+# either way kept out of git.
+comments
+comments/
+
+# Scraper's own combined outputs (regenerable, potentially large)
+comments_full.csv
+
+# Large consolidated / derived data — hosted separately (see README, pCloud).
+# The small summary_*.csv files in data/ ARE committed.
+data/comments_full.parquet
+data/comments_full.rds
+data/comments_analyzed.parquet
+
+# R artifacts
+.Rhistory
+.RData
+.Rproj.user/
+*.Rproj
+
+# Quarto render artifacts
+/.quarto/
+index_files/
+/_site/
+Rplots.pdf
+
+# macOS
+.DS_Store

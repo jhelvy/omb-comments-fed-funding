@@ -1,0 +1,554 @@
+---
+title: "Public Comments on OMB-2026-0034"
+subtitle: "Exploratory analysis of comments on the *Regulation for Federal Financial Assistance*"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    theme: cosmo
+    fig-width: 9
+    fig-height: 5.5
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+  echo: true
+---
+
+```{r setup}
+#| include: false
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(forcats)
+library(ggplot2)
+library(arrow)
+library(knitr)
+
+dir.create("plots", showWarnings = FALSE)
+
+# Consolidated table produced by code/consolidate.R (run separately).
+d <- read_parquet("data/comments_full.parquet")
+txt <- tolower(d$comment_clean) # cleaned, lowercased text for matching
+
+theme_omb <- theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(color = "grey40"),
+    plot.caption = element_text(color = "grey55", size = 9),
+    panel.grid.minor = element_blank(),
+    axis.title.y = element_blank()
+  )
+theme_set(theme_omb)
+stance_cols <- c(
+  oppose = "#b2182b",
+  support = "#2166ac",
+  mixed = "#f4a582",
+  unclear = "grey70"
+)
+
+save_plot <- function(p, file, w = 9, h = 5.5) {
+  ggsave(
+    file.path("plots", file),
+    p,
+    width = w,
+    height = h,
+    dpi = 150,
+    bg = "white"
+  )
+  p
+}
+n_total <- nrow(d)
+```
+
+## About this report
+
+This is an exploratory, **fully reproducible** analysis of the public comments
+submitted to regulations.gov docket **[OMB-2026-0034](https://www.regulations.gov/docket/OMB-2026-0034)**,
+the Office of Management and Budget's proposed
+[*Regulation for Federal Financial Assistance*](https://www.federalregister.gov/documents/2026/05/29/2026-10817/regulation-for-federal-financial-assistance)
+(published 2026-05-29; comments due 2026-07-13).
+
+The rule would rewrite **2 CFR Part 200** — the "Uniform Guidance" that governs
+federal grants — from non-binding *guidance* into binding *regulation*, and adds
+provisions on political pre-issuance review, discretionary termination, foreign
+collaboration, and grant cost principles. Legal summaries:
+[Holland & Knight](https://www.hklaw.com/en/insights/publications/2026/06/omb-rule-proposes-significant-changes-to-federal-financial-assistance),
+[Faegre Drinker](https://www.faegredrinker.com/en/insights/publications/2026/6/omb-proposes-extensive-reformation-of-federal-grant-regulations).
+
+::: {.callout-important}
+## Rolling data release
+regulations.gov posts this docket's comments in **batches**, so the total keeps
+growing. This report is built from whatever has been downloaded so far —
+**`r format(n_total, big.mark = ",")` comments** as of rendering. Re-running
+`code/consolidate.R` then re-rendering this document refreshes every number and
+chart below.
+:::
+
+The raw comments live one-`.rds`-per-comment in `comments/`. `code/consolidate.R`
+collapses them into `data/comments_full.parquet` (cleaning the HTML the API
+returns). **This report works entirely from that consolidated file** — it does
+the sectioning, topic tagging, and stance scoring inline, and writes its derived
+tables to `data/` and charts to `plots/`.
+
+## Overview
+
+```{r overview}
+overview <- tibble(
+  Metric = c(
+    "Comments analyzed",
+    "Date range (posted)",
+    "Median length (words)",
+    "Cite a specific 200.xxx section"
+  ),
+  Value = c(
+    format(n_total, big.mark = ","),
+    paste(range(d$posted_date, na.rm = TRUE), collapse = " to "),
+    as.character(median(d$n_word, na.rm = TRUE)),
+    sprintf(
+      "%s (%.0f%%)",
+      format(sum(str_detect(txt, "\\b200\\.\\d{3}\\b")), big.mark = ","),
+      100 * mean(str_detect(txt, "\\b200\\.\\d{3}\\b"))
+    )
+  )
+)
+kable(overview)
+```
+
+```{r over-time}
+p_time <- d |>
+  filter(!is.na(posted_date)) |>
+  count(posted_date) |>
+  ggplot(aes(posted_date, n)) +
+  geom_col(fill = "#2166ac", width = 1) +
+  labs(
+    title = "Comments by posted date",
+    x = NULL,
+    y = "Comments",
+    caption = "Source: regulations.gov API"
+  )
+save_plot(p_time, "01_comments_over_time.png")
+```
+
+```{r length}
+p_len <- d |>
+  filter(n_word > 0, n_word <= quantile(n_word, 0.99, na.rm = TRUE)) |>
+  ggplot(aes(n_word)) +
+  geom_histogram(bins = 60, fill = "#2166ac") +
+  labs(
+    title = "Comment length distribution",
+    subtitle = paste0(
+      "Median = ",
+      median(d$n_word, na.rm = TRUE),
+      " words (99th percentile trimmed)"
+    ),
+    x = "Words per comment",
+    y = "Comments"
+  ) +
+  theme(axis.title.y = element_text())
+save_plot(p_len, "05_comment_length.png", h = 5)
+```
+
+Most comments are short, personal statements, with a long tail of detailed,
+multi-section submissions from organizations and researchers.
+
+## Which sections of the rule do commenters cite?
+
+Comments reference sections by their bare number (e.g. `200.205`); the `§`
+symbol is rare and HTML-encoded. Each comment is flagged whenever it names a
+section number. Labels below come from the proposed rule and legal analyses.
+
+```{r sections}
+sections <- tribble(
+  ~section  , ~label                                          ,
+  "200.112" , "Conflict of interest disclosure"               ,
+  "200.202" , "Program planning & domestic-first R&D"         ,
+  "200.204" , "Removal of accessibility language"             ,
+  "200.205" , "Merit review / senior-appointee review"        ,
+  "200.206" , "Applicant risk assessment"                     ,
+  "200.218" , "Disparate-impact prohibition"                  ,
+  "200.219" , "Discriminatory event-services prohibition"     ,
+  "200.220" , "Foreign-collaboration prohibition"             ,
+  "200.300" , "Statutory & national policy requirements"      ,
+  "200.303" , "Internal controls"                             ,
+  "200.320" , "Procurement / domestic preference"             ,
+  "200.321" , "Removal of minority/women/veteran contracting" ,
+  "200.340" , "Termination authority"                         ,
+  "200.341" , "Termination notification"                      ,
+  "200.342" , "Hearings & appeals"                            ,
+  "200.343" , "Post-termination costs"                        ,
+  "200.414" , "Indirect (F&A) cost rates"                     ,
+  "200.421" , "Advertising & public relations costs"          ,
+  "200.432" , "Conference costs"                              ,
+  "200.450" , "Lobbying costs"                                ,
+  "200.454" , "Membership / subscription costs"               ,
+  "200.461" , "Publication & open-access costs"
+)
+
+sec_flags <- sapply(sections$section, function(s) {
+  str_detect(txt, paste0("\\b", str_replace(s, "\\.", "\\\\."), "\\b"))
+})
+colnames(sec_flags) <- paste0("sec_", str_replace(sections$section, "\\.", "_"))
+sec_flags <- as_tibble(sec_flags)
+
+section_summary <- sections |>
+  mutate(n = colSums(sec_flags), pct = round(100 * n / n_total, 1)) |>
+  arrange(desc(n))
+
+p_sec <- section_summary |>
+  filter(n > 0) |>
+  mutate(lab = fct_reorder(paste0(section, " — ", label), n)) |>
+  ggplot(aes(n, lab)) +
+  geom_col(fill = "#2166ac") +
+  geom_text(aes(label = format(n, big.mark = ",")), hjust = -0.15, size = 3.3) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(
+    title = "2 CFR 200.xxx sections cited in comments",
+    x = "Comments citing section",
+    y = NULL,
+    caption = "A comment is flagged whenever it names the section number."
+  )
+save_plot(p_sec, "03_sections_cited.png", w = 10, h = 7)
+```
+
+The most-cited sections are **§200.205** (subjecting merit/peer review to
+senior political appointees) and **§200.340** (discretionary termination "in
+the national interest"). Notably, a cluster of **cost-principle sections** —
+publication/open-access (§200.461), conferences (§200.432), and memberships
+(§200.454) — is cited together at high rates, a signature of coordinated
+comment campaigns using shared templates.
+
+## What policy themes do comments raise?
+
+Each theme is a keyword pattern over the cleaned text; a comment can touch
+several themes.
+
+```{r topics}
+topics <- list(
+  termination = "terminat|200\\.340|national interest",
+  merit_peer_review = "peer review|merit review|merit-based|study section|scientific review|200\\.205",
+  political_interference = "politic|senior appointee|political appointee|ideolog|partisan|white house",
+  conflict_of_interest = "conflict of interest|200\\.112|revolving door",
+  dei = "\\bdei\\b|diversity|equity|inclusion|underrepresent|minority-serving|200\\.218",
+  gender_abortion = "gender|transgender|transition-related|abortion|reproductive",
+  foreign_collaboration = "foreign collaborat|international collaborat|foreign entit|200\\.220",
+  indirect_costs = "indirect cost|f&a|facilities and administrative|overhead|200\\.414",
+  publication_openaccess = "open access|open-access|publication cost|200\\.461",
+  deregulation_burden = "administrative burden|deregulat|red tape|paperwork|streamlin",
+  accessibility = "accessib|disabilit|section 508|\\bada\\b|200\\.204",
+  procurement = "procurement|contracting|200\\.320|200\\.321",
+  research_science = "scientific research|research funding|\\bnih\\b|\\bnsf\\b|univers|laborator|innovation",
+  academic_freedom = "academic freedom|free speech|first amendment|censor|viewpoint",
+  rule_of_law_process = "arbitrary|due process|rule of law|unconstitutional|\\bapa\\b|capricious|overreach"
+)
+topic_flags <- as_tibble(sapply(topics, function(rx) str_detect(txt, rx)))
+colnames(topic_flags) <- paste0("topic_", names(topics))
+
+topic_labels <- c(
+  political_interference = "Political interference in review",
+  research_science = "Research / science funding impact",
+  merit_peer_review = "Merit & peer review",
+  termination = "Termination authority",
+  publication_openaccess = "Publication / open access costs",
+  foreign_collaboration = "Foreign collaboration limits",
+  rule_of_law_process = "Rule of law / arbitrary process",
+  dei = "DEI provisions",
+  academic_freedom = "Academic freedom / free speech",
+  deregulation_burden = "Deregulation / admin burden",
+  gender_abortion = "Gender / abortion restrictions",
+  accessibility = "Accessibility language",
+  indirect_costs = "Indirect (F&A) costs",
+  procurement = "Procurement / contracting",
+  conflict_of_interest = "Conflict of interest"
+)
+topic_summary <- tibble(
+  topic = names(topics),
+  n = colSums(topic_flags),
+  pct = round(100 * colSums(topic_flags) / n_total, 1)
+) |>
+  arrange(desc(n))
+
+p_top <- topic_summary |>
+  mutate(lab = fct_reorder(coalesce(topic_labels[topic], topic), n)) |>
+  ggplot(aes(n, lab)) +
+  geom_col(fill = "#762a83") +
+  geom_text(
+    aes(label = sprintf("%s (%.0f%%)", format(n, big.mark = ","), pct)),
+    hjust = -0.1,
+    size = 3.3
+  ) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(
+    title = "Policy themes mentioned in comments",
+    x = "Comments mentioning theme",
+    y = NULL,
+    caption = "Keyword-based; a comment can mention several themes."
+  )
+save_plot(p_top, "04_topics.png", w = 10, h = 6.5)
+```
+
+The dominant concern is **political interference in the review of grants**,
+followed by the broader **impact on research and science funding** and the fate
+of **merit / peer review**.
+
+## Stance toward the rule
+
+::: {.callout-warning}
+## This is a keyword heuristic, not ground truth
+Stance is scored in two transparent layers: (1) **explicit** high-precision
+phrases that name the rule ("oppose this rule", "support the proposal"), and
+(2) a **tone fallback** — net negative vs. positive language — for comments with
+no explicit phrase. It is directionally reliable here (virtually every comment
+is *about* the rule) but conflates sentiment with stance for the fallback cases.
+The "unclear" residual is mostly terse or rhetorically indirect opposition. **For
+a publication-grade measure, run an LLM classifier over `comment_clean`** and
+treat these counts as a fast approximation.
+:::
+
+```{r stance}
+oppose_rx <- paste(
+  "\\boppos",
+  "\\breject",
+  "\\brescind",
+  "disagree",
+  "against (this|the|omb|omb.?s)? ?(rule|proposal|proposed|regulation|change|omb)",
+  "withdraw (this|the) (rule|proposal|proposed|regulation)",
+  "must be withdrawn",
+  "do not (adopt|implement|finalize|proceed|support)",
+  "urge[^.]{0,50}(withdraw|reconsider|reject|not|against|carefully)",
+  sep = "|"
+)
+support_rx <- paste(
+  "support (this|the) (rule|proposed|proposal|change|regulation|reform)",
+  "in favor of (this|the) (rule|proposal|change)",
+  "\\bi (strongly )?support the propos",
+  "applaud",
+  "commend",
+  "welcome (this|the) (rule|proposal|change)",
+  "long overdue",
+  "common.?sense reform",
+  sep = "|"
+)
+neg_tone_rx <- paste(
+  "catastroph",
+  "disastrous",
+  "dangerous",
+  "harmful",
+  "\\bharm",
+  "destroy",
+  "undermine",
+  "devastat",
+  "chilling",
+  "politiciz",
+  "censor",
+  "dismantle",
+  "\\bgut\\b",
+  "erode",
+  "threat",
+  "alarming",
+  "misguided",
+  "reckless",
+  "deeply (concerned|troubled)",
+  "\\bconcern",
+  "cannot support",
+  "flawed",
+  "overreach",
+  "unconstitutional",
+  "arbitrary",
+  "cripple",
+  "jeopard",
+  "stifl",
+  "suppress",
+  "terrible",
+  "horrible",
+  "awful",
+  "\\bbad idea",
+  "\\bwrong\\b",
+  "mistake",
+  "prejudic",
+  "ignoran",
+  "stall",
+  "silenc",
+  "damag",
+  "setback",
+  "falling behind",
+  "negative (impact|effect|consequence)",
+  "fascis",
+  "authoritarian",
+  "detrimental",
+  sep = "|"
+)
+pos_tone_rx <- paste(
+  "strongly support",
+  "\\bapplaud",
+  "\\bwelcome\\b",
+  "\\bcommend",
+  "necessary reform",
+  "long overdue",
+  "reduce.{0,15}burden",
+  "improve accountab",
+  "increase.{0,15}transparen",
+  "common.?sense",
+  sep = "|"
+)
+
+d <- d |>
+  mutate(
+    oppose_hits = str_count(txt, oppose_rx),
+    support_hits = str_count(txt, support_rx),
+    neg_tone = str_count(txt, neg_tone_rx),
+    pos_tone = str_count(txt, pos_tone_rx)
+  )
+stance_explicit <- case_when(
+  d$oppose_hits > d$support_hits ~ "oppose",
+  d$support_hits > d$oppose_hits ~ "support",
+  d$oppose_hits > 0 ~ "mixed",
+  TRUE ~ NA_character_
+)
+stance_tone <- case_when(
+  d$neg_tone > d$pos_tone ~ "oppose",
+  d$pos_tone > d$neg_tone ~ "support",
+  TRUE ~ NA_character_
+)
+d$stance_basis <- case_when(
+  !is.na(stance_explicit) ~ "explicit",
+  !is.na(stance_tone) ~ "tone",
+  TRUE ~ "none"
+)
+d$stance <- coalesce(stance_explicit, stance_tone, "unclear")
+
+stance_summary <- d |>
+  count(stance) |>
+  mutate(pct = round(100 * n / sum(n), 1)) |>
+  arrange(desc(n))
+
+p_stance <- stance_summary |>
+  mutate(
+    stance = factor(stance, levels = c("oppose", "mixed", "unclear", "support"))
+  ) |>
+  ggplot(aes(stance, n, fill = stance)) +
+  geom_col(width = 0.7) +
+  geom_text(
+    aes(label = sprintf("%s (%.0f%%)", format(n, big.mark = ","), pct)),
+    vjust = -0.4,
+    size = 4
+  ) +
+  scale_fill_manual(values = stance_cols, guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(
+    title = "Stance toward the proposed rule",
+    subtitle = "Keyword heuristic — approximate (see caveat above)",
+    x = NULL,
+    y = "Comments"
+  ) +
+  theme(axis.title.y = element_text())
+save_plot(p_stance, "02_stance.png", w = 8, h = 5)
+```
+
+```{r stance-table}
+stance_summary |>
+  rename(Stance = stance, Comments = n, `%` = pct) |>
+  kable()
+```
+
+Comments run overwhelmingly **against** the rule, consistent with an organized
+response from the research and university community. Explicit support is
+negligible.
+
+```{r stance-by-citation}
+p_sc <- d |>
+  mutate(
+    cites = ifelse(
+      str_detect(txt, "\\b200\\.\\d{3}\\b"),
+      "Cites a section",
+      "No section cited"
+    ),
+    stance = factor(stance, levels = c("oppose", "mixed", "unclear", "support"))
+  ) |>
+  count(cites, stance) |>
+  group_by(cites) |>
+  mutate(pct = n / sum(n)) |>
+  ungroup() |>
+  ggplot(aes(pct, cites, fill = stance)) +
+  geom_col() +
+  scale_fill_manual(values = stance_cols, name = "Stance") +
+  scale_x_continuous(labels = scales::percent, expand = c(0, 0)) +
+  labs(
+    title = "Stance by whether the comment cites a specific section",
+    subtitle = "Section-citing comments tend to be more detailed submissions",
+    x = NULL,
+    y = NULL
+  )
+save_plot(p_sc, "06_stance_by_citation.png", w = 9, h = 3.5)
+```
+
+## Save derived data
+
+The per-comment flags and summary tables are written back to `data/` so other
+tools (or a future LLM-based stance pass) can build on them.
+
+```{r save}
+#| code-fold: false
+analyzed <- bind_cols(
+  d |>
+    select(
+      id,
+      posted_date,
+      receive_date,
+      state,
+      country,
+      organization,
+      n_char,
+      n_word,
+      withdrawn,
+      oppose_hits,
+      support_hits,
+      neg_tone,
+      pos_tone,
+      stance_basis,
+      stance
+    ),
+  sec_flags,
+  topic_flags
+) |>
+  mutate(
+    cites_any_section = str_detect(txt, "\\b200\\.\\d{3}\\b"),
+    n_sections_cited = rowSums(sec_flags)
+  )
+
+write_parquet(analyzed, "data/comments_analyzed.parquet")
+readr::write_csv(section_summary, "data/summary_sections.csv")
+readr::write_csv(topic_summary, "data/summary_topics.csv")
+readr::write_csv(stance_summary, "data/summary_stance.csv")
+```
+
+## Reproducing this report
+
+```
+# 1. Download comments (rolling; run from project root)
+Rscript code/download_comments.R      # or code/update.R after a new batch
+
+# 2. Consolidate raw .rds files -> data/comments_full.parquet
+Rscript code/consolidate.R
+
+# 3. Render this report (does the analysis inline)
+quarto render index.qmd
+```
+
+All scripts assume the **project root** as the working directory. The raw
+`comments/` collection and `comments_metadata.rds` are never modified by the
+analysis.
+
+---
+
+::: {.callout-note collapse="true"}
+## Session info
+```{r session}
+sessionInfo()
+```
+:::
