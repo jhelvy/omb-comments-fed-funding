@@ -95,6 +95,21 @@ All R scripts live in `code/` and are run from the **project root**
 - `code/fetch_missing.R` — re-attempts comments that hit the permanent HTTP 500 backend bug (reads failed IDs from `logs/run.log*`)
 - `code/enumerate_days.R` — standalone completeness check (day-granular ID enumeration vs metadata)
 - `code/consolidate.R` — collapses `comments/*.rds` into `data/comments_full.parquet` (+ `.rds`), cleaning the HTML the API returns
+- `code/fetch_attachments.R` — downloads attachment files for "see attached"/empty-text comments → `attachments/meta/` + `attachments/files/` + `data/attachments_index.csv`; resumable; `ATTACH_N=5` to test. NOTE: downloads.regulations.gov 403s non-browser user agents — the script sends a browser UA. `attachments/` is git-ignored (sync via pCloud like `comments/`); text extraction is a later step.
+  **DONE (Jul 18): 1,160 stub comments → 1,669 files on disk (142MB), 0 failures.**
+  1,170 unique attachments (499 offered as PDF+DOCX pairs — every attachment has
+  a PDF, so extraction can be PDF-only: 1,170 pdf / 456 docx / 28 txt / 8 png /
+  5 rtf / 2 jpg). 8 stub comments had nothing attached; 47 attachments are
+  restricted (42 PII, 5 other) and not downloadable.
+- `code/extract_attachments.R` — converts the attachment PDFs to markdown via
+  `markitdown` (on PATH; user-installed) → `attachments/text/{comment_id}_{n}.md`;
+  4 cores, resumable, ATTACH_N to test. **DONE (Jul 18): all 1,170 PDFs
+  extracted, median 7.4k chars; 16 near-empty (1.4%) are image-only scans
+  (PNG/JPG originals, no DOCX alternate) — DECISION (Jul 18): ignore these,
+  they stay "unclear"/unknown; no OCR.**
+  Later (ON HOLD per user, Jul 18 — figures being updated on another machine;
+  don't fold in yet): classify the extracted texts with the existing 4o-mini
+  setup and merge into the report (stubs currently sit in stance "unclear").
 - `code/classify_common.R` — shared taxonomy/prompt/chat builder for the LLM scripts
 - `code/classify_comments.R` — LLM batch classify (`PROVIDER` toggle: Haiku 4.5 / GPT-4o-mini) → `data/comments_llm_<provider>.parquet`
 - `code/bakeoff.R` — Haiku vs GPT-4o-mini on one fixed sample; writes per-field label + adjudicate sheets

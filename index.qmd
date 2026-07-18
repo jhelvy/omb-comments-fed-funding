@@ -10,7 +10,7 @@ format:
     code-fold: true
     code-tools: true
     code-summary: "Show code"
-    theme: cosmo
+    theme: simplex
     fig-width: 9
     fig-height: 5.5
     embed-resources: true
@@ -52,7 +52,10 @@ d <- d |>
     is_unique_text = !duplicated(dup_key) & nzchar(dup_key),
     comment_kind = case_when(
       !nzchar(dup_key) |
-        str_detect(dup_key, "^(please )?see (the )?attached") ~ "attachment stub",
+        str_detect(
+          dup_key,
+          "^(please )?see (the )?attached"
+        ) ~ "attachment stub",
       n_copies >= FORM_LETTER_MIN ~ "form letter",
       TRUE ~ "original"
     ),
@@ -100,7 +103,12 @@ theme_common <- theme(
   plot.caption.position = "plot",
   plot.title = element_text(face = "bold"),
   plot.subtitle = element_text(color = "grey40"),
-  plot.caption = element_text(color = "grey55", size = 9, hjust = 0, face = "italic"),
+  plot.caption = element_text(
+    color = "grey55",
+    size = 9,
+    hjust = 0,
+    face = "italic"
+  ),
   panel.grid.minor = element_blank(),
   panel.background = element_rect(fill = "white", color = NA),
   plot.background = element_rect(fill = "white", color = NA)
@@ -108,7 +116,7 @@ theme_common <- theme(
 # Pick the cowplot minimal theme by gridline direction (jp-ggplot convention):
 theme_omb_h <- theme_minimal_hgrid(font_family = font) + theme_common # vertical bars
 theme_omb_v <- theme_minimal_vgrid(font_family = font) + theme_common # horizontal bars
-theme_omb_g <- theme_minimal_grid(font_family = font) + theme_common  # scatter / faceted
+theme_omb_g <- theme_minimal_grid(font_family = font) + theme_common # scatter / faceted
 theme_set(theme_omb_h)
 stance_cols <- c(
   oppose = "#b2182b",
@@ -225,32 +233,51 @@ spikes <- len_d |>
   mutate(
     label = case_when(
       str_detect(dup_key, "^see attached") ~
-        sprintf("“See attached file(s)” stubs (%s)",
-                format(n_copies, big.mark = ",", trim = TRUE)),
+        sprintf(
+          "“See attached file(s)” stubs (%s)",
+          format(n_copies, big.mark = ",", trim = TRUE)
+        ),
       str_detect(dup_key, "^i support the office of management") ~
-        sprintf("pro-rule form letter (%s copies)",
-                format(n_copies, big.mark = ",", trim = TRUE)),
+        sprintf(
+          "pro-rule form letter (%s copies)",
+          format(n_copies, big.mark = ",", trim = TRUE)
+        ),
       str_detect(dup_key, "i support nasa") ~
-        sprintf("pro-NASA form letter (%s copies)",
-                format(n_copies, big.mark = ",", trim = TRUE)),
-      TRUE ~ sprintf("form letter (%s copies)", format(n_copies, big.mark = ",", trim = TRUE))
+        sprintf(
+          "pro-NASA form letter (%s copies)",
+          format(n_copies, big.mark = ",", trim = TRUE)
+        ),
+      TRUE ~ sprintf(
+        "form letter (%s copies)",
+        format(n_copies, big.mark = ",", trim = TRUE)
+      )
     )
   )
 # stagger label heights just under the tallest bar
 hist_counts <- hist(len_d$n_word, breaks = 60, plot = FALSE)$counts
-spikes$y_lab <- max(hist_counts) * seq(0.97, by = -0.09, length.out = nrow(spikes))
+spikes$y_lab <- max(hist_counts) *
+  seq(0.97, by = -0.09, length.out = nrow(spikes))
 
 p_len <- len_d |>
   ggplot(aes(n_word)) +
   geom_histogram(aes(fill = comment_kind), bins = 60) +
   geom_vline(
-    data = spikes, aes(xintercept = n_word),
-    linetype = "dashed", color = "grey40", linewidth = 0.3
+    data = spikes,
+    aes(xintercept = n_word),
+    linetype = "dashed",
+    color = "grey40",
+    linewidth = 0.3
   ) +
   geom_label(
-    data = spikes, aes(x = n_word + 15, y = y_lab, label = label),
-    hjust = 0, size = 3.1, color = "grey20", family = font,
-    fill = "white", label.size = 0, label.padding = unit(0.12, "lines")
+    data = spikes,
+    aes(x = n_word + 15, y = y_lab, label = label),
+    hjust = 0,
+    size = 3.1,
+    color = "grey20",
+    family = font,
+    fill = "white",
+    label.size = 0,
+    label.padding = unit(0.12, "lines")
   ) +
   scale_fill_manual(values = kind_cols, name = NULL) +
   scale_x_continuous(expand = expansion(mult = c(0.01, 0.08))) +
@@ -400,7 +427,9 @@ p_sec <- section_summary |>
   geom_col(fill = "#2166ac") +
   geom_text(
     aes(label = format(n, big.mark = ",")),
-    hjust = -0.15, size = 3.3, family = font
+    hjust = -0.15,
+    size = 3.3,
+    family = font
   ) +
   scale_x_continuous(expand = expansion(mult = c(0, 0.12))) +
   labs(
@@ -634,7 +663,10 @@ stance_summary <- d |>
 
 p_stance <- stance_summary |>
   mutate(
-    stance = factor(stance, levels = rev(c("oppose", "mixed", "unclear", "support")))
+    stance = factor(
+      stance,
+      levels = rev(c("oppose", "mixed", "unclear", "support"))
+    )
   ) |>
   ggplot(aes(n, stance, fill = stance)) +
   geom_col(width = 0.7) +
@@ -645,14 +677,18 @@ p_stance <- stance_summary |>
     family = font
   ) +
   scale_fill_manual(values = stance_cols, guide = "none") +
-  scale_x_continuous(labels = scales::comma, expand = expansion(mult = c(0, 0.15))) +
+  scale_x_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0, 0.15))
+  ) +
   scale_y_discrete(labels = str_to_title) +
   labs(
     title = "Stance toward the proposed rule",
     subtitle = if (has_llm) {
       sprintf(
         "LLM-classified (GPT-4o-mini; %s of %s comments, keyword fallback for the rest)",
-        format(n_llm, big.mark = ","), format(n_total, big.mark = ",")
+        format(n_llm, big.mark = ","),
+        format(n_total, big.mark = ",")
       )
     } else {
       "Keyword heuristic — approximate"
@@ -696,13 +732,19 @@ stance_kind |>
 
 p_stance_kind <- d |>
   mutate(
-    stance = factor(stance, levels = rev(c("oppose", "mixed", "unclear", "support")))
+    stance = factor(
+      stance,
+      levels = rev(c("oppose", "mixed", "unclear", "support"))
+    )
   ) |>
   count(stance, comment_kind) |>
   ggplot(aes(n, stance, fill = comment_kind)) +
   geom_col() +
   scale_fill_manual(values = kind_cols, name = NULL) +
-  scale_x_continuous(labels = scales::comma, expand = expansion(mult = c(0, 0.05))) +
+  scale_x_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0, 0.05))
+  ) +
   scale_y_discrete(labels = str_to_title) +
   labs(
     title = "Stance by comment kind",
@@ -770,7 +812,11 @@ p_sc <- d |>
   ungroup() |>
   ggplot(aes(pct, cites, fill = stance)) +
   geom_col() +
-  scale_fill_manual(values = stance_cols, name = "Stance", labels = str_to_title) +
+  scale_fill_manual(
+    values = stance_cols,
+    name = "Stance",
+    labels = str_to_title
+  ) +
   scale_x_continuous(labels = scales::percent, expand = c(0, 0)) +
   labs(
     title = "Stance by whether the comment cites a specific section",
@@ -821,14 +867,19 @@ if (has_llm) {
   p_who <- d |>
     filter(!is.na(commenter_type)) |>
     count(commenter_type, sort = TRUE) |>
-    mutate(commenter_type = fct_reorder(
-      coalesce(commenter_labels[commenter_type], commenter_type), n
-    )) |>
+    mutate(
+      commenter_type = fct_reorder(
+        coalesce(commenter_labels[commenter_type], commenter_type),
+        n
+      )
+    ) |>
     ggplot(aes(n, commenter_type)) +
     geom_col(fill = "#2166ac") +
     geom_text(
       aes(label = format(n, big.mark = ",")),
-      hjust = -0.1, size = 3.3, family = font
+      hjust = -0.1,
+      size = 3.3,
+      family = font
     ) +
     scale_x_continuous(
       labels = scales::comma,
@@ -862,13 +913,20 @@ if (has_llm) {
     filter(!is.na(primary_concern)) |>
     mutate(
       concern = concern_labels[primary_concern],
-      stance = factor(stance, levels = c("oppose", "mixed", "unclear", "support"))
+      stance = factor(
+        stance,
+        levels = c("oppose", "mixed", "unclear", "support")
+      )
     ) |>
     count(concern, stance) |>
     mutate(concern = fct_reorder(concern, n, sum)) |>
     ggplot(aes(n, concern, fill = stance)) +
     geom_col() +
-    scale_fill_manual(values = stance_cols, name = "Stance", labels = str_to_title) +
+    scale_fill_manual(
+      values = stance_cols,
+      name = "Stance",
+      labels = str_to_title
+    ) +
     scale_x_continuous(
       labels = scales::comma,
       expand = expansion(mult = c(0, 0.05))
@@ -924,8 +982,11 @@ analyzed <- bind_cols(
       stance_kw,
       stance,
       any_of(c(
-        "llm_stance", "commenter_type", "primary_concern",
-        "personal_impact", "intensity"
+        "llm_stance",
+        "commenter_type",
+        "primary_concern",
+        "personal_impact",
+        "intensity"
       )),
       n_copies,
       is_unique_text,

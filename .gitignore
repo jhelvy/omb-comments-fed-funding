@@ -10,6 +10,10 @@ comments/
 # Scrape + enumeration logs (large; regenerated on each run).
 logs/
 
+# Attachment files + per-comment listings (binary PDFs; regenerable via
+# code/fetch_attachments.R). The small data/attachments_index.csv IS committed.
+attachments/
+
 # Scraper's own combined outputs (regenerable, potentially large)
 comments_full.csv
 comments_full.rds
