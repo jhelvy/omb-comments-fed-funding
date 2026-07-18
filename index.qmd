@@ -14,14 +14,36 @@ format:
     fig-width: 9
     fig-height: 5.5
     embed-resources: true
+    include-in-header:
+      text: |
+        <style>
+        #title-block-header {
+          background-color: #202940;
+          color: #f5f5f5;
+          padding: 2rem 2rem 1.5rem;
+          border-radius: 6px;
+          margin-bottom: 1.5rem;
+        }
+        #title-block-header .title,
+        #title-block-header .subtitle {
+          color: #ffffff;
+        }
+        #title-block-header .quarto-title-meta,
+        #title-block-header .quarto-title-meta-heading,
+        #title-block-header .quarto-title-meta-contents {
+          color: #cfd6e6;
+        }
+        </style>
 execute:
   warning: false
   message: false
   echo: true
+  cache: true
 ---
 
 ```{r setup}
 #| include: false
+#| cache.extra: !expr file.mtime(c("data/comments_full.parquet", "data/comments_llm_openai.parquet", "data/comments_llm_openai_attachments.parquet"))
 library(dplyr)
 library(tidyr)
 library(stringr)
@@ -31,16 +53,30 @@ library(cowplot)
 library(arrow)
 library(knitr)
 
+# Track chunk dependencies so an edit re-runs only the chunks it affects:
+# editing a figure chunk re-renders just that figure, while a change to this
+# setup chunk (or the data files listed in cache.extra above) invalidates
+# everything downstream.
+knitr::opts_chunk$set(autodep = TRUE)
+
 dir.create("plots", showWarnings = FALSE)
 
 # Consolidated table produced by code/consolidate.R (run separately).
 d <- read_parquet("data/comments_full.parquet")
-txt <- tolower(d$comment_clean) # cleaned, lowercased text for matching
+
+# Comments whose visible text was just an attachment pointer ("See attached
+# file(s)") carry their extracted attachment text in comment_clean
+# (text_source == "attachment"; substitution happens in code/consolidate.R).
+# For them, every metric below — length, dedup, stance — reflects the
+# attachment, i.e. the commenter's real statement.
+n_attach <- sum(d$text_source == "attachment")
 
 # Duplicate/template detection, same normalization as code/classify_common.R.
 # Every comment is bucketed for the results summaries below:
 #   "form letter"     — text shared verbatim by >= FORM_LETTER_MIN comments
-#   "attachment stub" — no text, or text just points to an attached file
+#   "attachment stub" — no usable text: nothing attached, a restricted
+#                       attachment, or an unreadable scan (substituted
+#                       attachment texts are bucketed by their real text)
 #   "original"        — everything else (individually written)
 FORM_LETTER_MIN <- 10 # keep in sync with classify_common.R
 d <- d |>
@@ -64,18 +100,35 @@ d <- d |>
       levels = c("original", "form letter", "attachment stub")
     )
   )
+
+# After attachment substitution, so few comments have no usable text (nothing
+# attached, restricted, or an unreadable scan) that they are dropped from the
+# analysis entirely; the overview notes the exclusion.
+n_stub_dropped <- sum(d$comment_kind == "attachment stub")
+d <- d |>
+  filter(comment_kind != "attachment stub") |>
+  mutate(comment_kind = fct_drop(comment_kind))
+
+txt <- tolower(d$comment_clean) # cleaned, lowercased text for matching
+
 kind_cols <- c(
   "original" = "#2166ac",
-  "form letter" = "#e08214",
-  "attachment stub" = "grey65"
+  "form letter" = "#e08214"
 )
 
 # LLM classification (gpt-4o-mini via code/classify_comments.R; validated at
-# 97.7% agreement with 300 hand-labeled comments). Joined when the file exists;
-# comments not yet classified (new rolling releases) fall back to the keyword
-# heuristic in the stance section below.
+# 97.7% agreement with 300 hand-labeled comments). The whole report is wired to
+# these labels — a render without them would be meaningless, so stop early.
 llm_path <- "data/comments_llm_openai.parquet"
 has_llm <- file.exists(llm_path)
+if (!has_llm) {
+  stop(
+    llm_path,
+    " not found. Run `PROVIDER=openai CLASSIFY_N=0 Rscript ",
+    "code/classify_comments.R` (and code/classify_attachments.R), or sync ",
+    "data/ from pCloud."
+  )
+}
 if (has_llm) {
   d <- d |>
     left_join(
@@ -91,6 +144,38 @@ if (has_llm) {
         mutate(across(where(is.factor), as.character)),
       by = "id"
     )
+}
+
+# Attachment-substituted comments were labeled from their stub text in the main
+# run (mostly "unclear") — overlay the labels from the separate pass over their
+# real attachment text (code/classify_attachments.R) where available.
+att_llm_path <- "data/comments_llm_openai_attachments.parquet"
+has_att_llm <- has_llm && file.exists(att_llm_path)
+if (has_att_llm) {
+  d <- d |>
+    left_join(
+      read_parquet(att_llm_path) |>
+        select(
+          id,
+          att_stance = stance,
+          att_commenter_type = commenter_type,
+          att_primary_concern = primary_concern,
+          att_personal_impact = personal_impact,
+          att_intensity = intensity
+        ) |>
+        mutate(across(where(is.factor), as.character)),
+      by = "id"
+    ) |>
+    mutate(
+      llm_stance = coalesce(att_stance, llm_stance),
+      commenter_type = coalesce(att_commenter_type, commenter_type),
+      primary_concern = coalesce(att_primary_concern, primary_concern),
+      personal_impact = coalesce(att_personal_impact, personal_impact),
+      intensity = coalesce(att_intensity, intensity)
+    ) |>
+    select(-starts_with("att_"))
+}
+if (has_llm) {
   n_llm <- sum(!is.na(d$llm_stance))
 }
 
@@ -118,11 +203,22 @@ theme_omb_h <- theme_minimal_hgrid(font_family = font) + theme_common # vertical
 theme_omb_v <- theme_minimal_vgrid(font_family = font) + theme_common # horizontal bars
 theme_omb_g <- theme_minimal_grid(font_family = font) + theme_common # scatter / faceted
 theme_set(theme_omb_h)
+# Stance display in figures: three buckets in a fixed order, with the two tiny
+# categories (mixed, unclear) combined. Tables keep the raw four levels.
+stance_lump <- function(x) {
+  factor(
+    case_when(
+      x == "oppose" ~ "Oppose",
+      x == "support" ~ "Support",
+      .default = "Mixed / unclear"
+    ),
+    levels = c("Oppose", "Support", "Mixed / unclear")
+  )
+}
 stance_cols <- c(
-  oppose = "#b2182b",
-  support = "#2166ac",
-  mixed = "#f4a582",
-  unclear = "grey70"
+  "Oppose" = "#b2182b",
+  "Support" = "#2166ac",
+  "Mixed / unclear" = "grey70"
 )
 
 save_plot <- function(p, file, w = 9, h = 5.5) {
@@ -161,13 +257,18 @@ growing. This report is built from whatever has been downloaded so far —
 **`r format(n_total, big.mark = ",")` comments** as of rendering. Re-running
 `code/consolidate.R` then re-rendering this document refreshes every number and
 chart below.
+
+Of the comments the API currently counts, **20 are unretrievable from any
+public endpoint**: 10 withdrawn records the API counts but never returns in
+listings, and 10 with a permanent server-side bug (HTTP 500, duplicated
+backend records — IDs 19395–19404). Everything retrievable is included here.
 :::
 
 The raw comments live one-`.rds`-per-comment in `comments/`. `code/consolidate.R`
 collapses them into `data/comments_full.parquet` (cleaning the HTML the API
 returns). **This report works entirely from that consolidated file** — it does
 the sectioning, topic tagging, and stance scoring inline, and writes its derived
-tables to `data/` and charts to `plots/`.
+tables to `data/` and charts to `plots/`. Note that neither the raw `comments/` folder or the `data/comments_full.parquet` file are made available in the repo due to their size. You can run the code yourself to obtain all the comments yourself if you wish, or you can contact me and I can send the consolidated file to you. 
 
 ## Overview
 
@@ -179,7 +280,8 @@ overview <- tibble(
     "Median length (words)",
     "Cite a specific 200.xxx section",
     sprintf("Form-letter copies (text shared ≥%d×)", FORM_LETTER_MIN),
-    "Attachment stubs (text in attached file)"
+    "Text taken from an attached file",
+    "Excluded: attachment stubs (attachment missing/unreadable)"
   ),
   Value = c(
     format(n_total, big.mark = ","),
@@ -197,9 +299,10 @@ overview <- tibble(
     ),
     sprintf(
       "%s (%.1f%%)",
-      format(sum(d$comment_kind == "attachment stub"), big.mark = ","),
-      100 * mean(d$comment_kind == "attachment stub")
-    )
+      format(n_attach, big.mark = ","),
+      100 * n_attach / n_total
+    ),
+    format(n_stub_dropped, big.mark = ",")
   )
 )
 kable(overview)
@@ -208,15 +311,22 @@ kable(overview)
 ```{r over-time}
 p_time <- d |>
   filter(!is.na(posted_date)) |>
-  count(posted_date) |>
-  ggplot(aes(posted_date, n)) +
-  geom_col(fill = "#2166ac", width = 1) +
+  count(posted_date, comment_kind) |>
+  ggplot(aes(posted_date, n, fill = comment_kind)) +
+  geom_col(width = 1) +
+  scale_fill_manual(values = kind_cols, name = NULL) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
   labs(
     title = "Comments by posted date",
     x = NULL,
     y = "Comments",
     caption = "Source: regulations.gov API"
-  )
+  ) +
+  # Explicit theme (not theme_set's default): a cached setup chunk doesn't
+  # re-run its side effects, so a figure chunk re-rendering alone would
+  # otherwise fall back to ggplot's grey default theme.
+  theme_omb_h +
+  theme(legend.position = c(0.8, 0.85))
 save_plot(p_time, "01_comments_over_time.png")
 ```
 
@@ -231,32 +341,21 @@ spikes <- len_d |>
   distinct(dup_key, n_word, n_copies) |>
   arrange(desc(n_copies)) |>
   mutate(
-    label = case_when(
-      str_detect(dup_key, "^see attached") ~
-        sprintf(
-          "“See attached file(s)” stubs (%s)",
-          format(n_copies, big.mark = ",", trim = TRUE)
-        ),
+    name = case_when(
       str_detect(dup_key, "^i support the office of management") ~
-        sprintf(
-          "pro-rule form letter (%s copies)",
-          format(n_copies, big.mark = ",", trim = TRUE)
-        ),
-      str_detect(dup_key, "i support nasa") ~
-        sprintf(
-          "pro-NASA form letter (%s copies)",
-          format(n_copies, big.mark = ",", trim = TRUE)
-        ),
-      TRUE ~ sprintf(
-        "form letter (%s copies)",
-        format(n_copies, big.mark = ",", trim = TRUE)
-      )
+        "pro-rule form letter",
+      str_detect(dup_key, "i support nasa") ~ "pro-NASA form letter",
+      TRUE ~ "form letter"
+    ),
+    label = sprintf(
+      "%s\n(%s copies)",
+      name,
+      format(n_copies, big.mark = ",", trim = TRUE)
     )
   )
 # stagger label heights just under the tallest bar
 hist_counts <- hist(len_d$n_word, breaks = 60, plot = FALSE)$counts
-spikes$y_lab <- max(hist_counts) *
-  seq(0.97, by = -0.09, length.out = nrow(spikes))
+spikes$y_lab <- max(hist_counts) * 0.96
 
 p_len <- len_d |>
   ggplot(aes(n_word)) +
@@ -281,6 +380,7 @@ p_len <- len_d |>
   ) +
   scale_fill_manual(values = kind_cols, name = NULL) +
   scale_x_continuous(expand = expansion(mult = c(0.01, 0.08))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
   labs(
     title = "Comment length distribution",
     subtitle = paste0(
@@ -292,7 +392,7 @@ p_len <- len_d |>
     y = "Comments"
   ) +
   theme_omb_h +
-  theme(legend.position = c(0.85, 0.5))
+  theme(legend.position = c(0.78, 0.5))
 save_plot(p_len, "05_comment_length.png", h = 5)
 ```
 
@@ -343,7 +443,7 @@ tibble(
   kable()
 ```
 
-Every comment is bucketed into one of three kinds, used throughout the results
+Every comment is bucketed into one of two kinds, used throughout the results
 summaries below. Form letters are worth counting — they measure campaign reach —
 but they are **not independent voices**: one organization wrote the text and
 many people clicked submit. Summaries that treat 2,381 copies of one letter as
@@ -364,18 +464,29 @@ d |>
   arrange(desc(n_copies)) |>
   transmute(
     Copies = format(n_copies, big.mark = ","),
-    Kind = comment_kind,
+    Stance = if (has_llm) str_to_title(llm_stance) else "—",
     `Text (truncated)` = str_trunc(str_squish(comment_clean), 160)
   ) |>
   kable()
 ```
 
-Two of the repeated texts are not campaign templates: *"See attached file(s)"*
-and its variants are submission stubs whose substance lives in an attachment
-(handled separately), and *"[Draft]"*-prefixed copies look like an
-organization's staged submissions. The rest are genuine form letters — and the
-single most-copied text in the docket is the **pro-rule support template**
-(thousands of verbatim copies), a point picked up in the stance section below.
+Not every repeated text is a campaign template: *"[Draft]"*-prefixed copies
+look like an organization's staged submissions. But the rest are genuine form
+letters — and the single most-copied text in the docket is the **pro-rule
+support template** (thousands of verbatim copies), a point picked up in the
+stance section below.
+
+One kind of submission needs special handling: **`r format(n_attach, big.mark = ",")`
+comments' visible text was just a pointer** — *"See attached file(s)"* or
+similar — with the actual statement in an attached PDF. For these, the
+attachments were downloaded and their text extracted
+(`code/fetch_attachments.R` + `code/extract_attachments.R`), and the extracted
+text **replaces the stub throughout this report**: that is what the commenter
+actually wrote, so length, duplicate detection, and stance all use it. The
+small remainder (`r n_stub_dropped` comments) had nothing usable to recover —
+no file attached, a restricted attachment (usually for personally identifiable
+information), or an unreadable photo/scan — and is **excluded from the
+analysis** entirely.
 
 ## Which sections of the rule do commenters cite?
 
@@ -419,7 +530,9 @@ sec_flags <- as_tibble(sec_flags)
 section_summary <- sections |>
   mutate(n = colSums(sec_flags), pct = round(100 * n / n_total, 1)) |>
   arrange(desc(n))
+```
 
+```{r sections-plot}
 p_sec <- section_summary |>
   filter(n > 0) |>
   mutate(lab = fct_reorder(paste0(section, " — ", label), n)) |>
@@ -498,7 +611,9 @@ topic_summary <- tibble(
   pct = round(100 * colSums(topic_flags) / n_total, 1)
 ) |>
   arrange(desc(n))
+```
 
+```{r topics-plot}
 p_top <- topic_summary |>
   mutate(lab = fct_reorder(coalesce(topic_labels[topic], topic), n)) |>
   ggplot(aes(n, lab)) +
@@ -528,147 +643,38 @@ of **merit / peer review**.
 
 ::: {.callout-note}
 ## How stance is measured
-Stance comes from an **LLM classifier** (GPT-4o-mini via the Batch API; prompt
-and taxonomy in `code/classify_common.R`). Each *unique* comment text is
-classified once and the label reused for every verbatim copy. Validation: the
-model agrees with **97.7% of 300 hand-labeled comments** (293/300), and it never
-missed a true support comment in that sample. A transparent keyword heuristic
-(explicit phrases + tone fallback) is retained below as a cross-check and as the
-fallback for any comment posted after the last classification run.
+**Every comment in this report is classified by an LLM** (GPT-4o-mini via the
+Batch API; prompt and taxonomy in `code/classify_common.R`). Each *unique*
+comment text is classified once and the label reused for every verbatim copy.
+Validation: the model agrees with **97.7% of 300 hand-labeled comments**
+(293/300), and it never missed a true support comment in that sample. Comments
+whose text was recovered from an attachment are classified from that
+attachment text in a separate pass (`code/classify_attachments.R`). An earlier
+keyword-based heuristic agreed with the LLM on 73% of comments (disagreements
+were almost entirely heuristic-"unclear" cases the LLM resolves as
+opposition); it is archived in `code/stance_keywords_archive.R`.
 :::
 
 ```{r stance}
-oppose_rx <- paste(
-  "\\boppos",
-  "\\breject",
-  "\\brescind",
-  "disagree",
-  "against (this|the|omb|omb.?s)? ?(rule|proposal|proposed|regulation|change|omb)",
-  "withdraw (this|the) (rule|proposal|proposed|regulation)",
-  "must be withdrawn",
-  "do not (adopt|implement|finalize|proceed|support)",
-  "urge[^.]{0,50}(withdraw|reconsider|reject|not|against|carefully)",
-  sep = "|"
-)
-support_rx <- paste(
-  "support (this|the) (rule|proposed|proposal|change|regulation|reform)",
-  # the dominant pro-rule form letter: "I support the Office of Management and
-  # Budget's proposed reforms ... I encourage OMB to finalize these reforms"
-  "support the (office of management and budget|omb)[’']?s? proposed",
-  "(encourage|urge) (the )?omb to finalize",
-  "in favor of (this|the) (rule|proposal|change)",
-  "\\bi (strongly )?support the propos",
-  "applaud",
-  "commend",
-  "welcome (this|the) (rule|proposal|change)",
-  "long overdue",
-  "common.?sense reform",
-  sep = "|"
-)
-neg_tone_rx <- paste(
-  "catastroph",
-  "disastrous",
-  "dangerous",
-  "harmful",
-  "\\bharm",
-  "destroy",
-  "undermine",
-  "devastat",
-  "chilling",
-  "politiciz",
-  "censor",
-  "dismantle",
-  "\\bgut\\b",
-  "erode",
-  "threat",
-  "alarming",
-  "misguided",
-  "reckless",
-  "deeply (concerned|troubled)",
-  "\\bconcern",
-  "cannot support",
-  "flawed",
-  "overreach",
-  "unconstitutional",
-  "arbitrary",
-  "cripple",
-  "jeopard",
-  "stifl",
-  "suppress",
-  "terrible",
-  "horrible",
-  "awful",
-  "\\bbad idea",
-  "\\bwrong\\b",
-  "mistake",
-  "prejudic",
-  "ignoran",
-  "stall",
-  "silenc",
-  "damag",
-  "setback",
-  "falling behind",
-  "negative (impact|effect|consequence)",
-  "fascis",
-  "authoritarian",
-  "detrimental",
-  sep = "|"
-)
-pos_tone_rx <- paste(
-  "strongly support",
-  "\\bapplaud",
-  "\\bwelcome\\b",
-  "\\bcommend",
-  "necessary reform",
-  "long overdue",
-  "reduce.{0,15}burden",
-  "improve accountab",
-  "increase.{0,15}transparen",
-  "common.?sense",
-  sep = "|"
-)
-
-d <- d |>
-  mutate(
-    oppose_hits = str_count(txt, oppose_rx),
-    support_hits = str_count(txt, support_rx),
-    neg_tone = str_count(txt, neg_tone_rx),
-    pos_tone = str_count(txt, pos_tone_rx)
-  )
-stance_explicit <- case_when(
-  d$oppose_hits > d$support_hits ~ "oppose",
-  d$support_hits > d$oppose_hits ~ "support",
-  d$oppose_hits > 0 ~ "mixed",
-  TRUE ~ NA_character_
-)
-stance_tone <- case_when(
-  d$neg_tone > d$pos_tone ~ "oppose",
-  d$pos_tone > d$neg_tone ~ "support",
-  TRUE ~ NA_character_
-)
-d$stance_kw <- coalesce(stance_explicit, stance_tone, "unclear")
-d$stance_basis <- case_when(
-  has_llm & !is.na(d$llm_stance) ~ "llm",
-  !is.na(stance_explicit) ~ "explicit",
-  !is.na(stance_tone) ~ "tone",
-  TRUE ~ "none"
-)
-# LLM label where available; keyword heuristic for anything not yet classified.
-d$stance <- if (has_llm) coalesce(d$llm_stance, d$stance_kw) else d$stance_kw
+# Stance = the LLM label, for every comment. Comments posted after the last
+# classification run (rolling releases) have no label yet — they are counted
+# as "unclear" and flagged in the figure subtitle until the classifier is
+# re-run. The retired keyword heuristic lives in code/stance_keywords_archive.R.
+n_unclassified <- sum(is.na(d$llm_stance))
+d$stance <- coalesce(d$llm_stance, "unclear")
 
 stance_summary <- d |>
   count(stance) |>
   mutate(pct = round(100 * n / sum(n), 1)) |>
   arrange(desc(n))
+```
 
-p_stance <- stance_summary |>
-  mutate(
-    stance = factor(
-      stance,
-      levels = rev(c("oppose", "mixed", "unclear", "support"))
-    )
-  ) |>
-  ggplot(aes(n, stance, fill = stance)) +
+```{r stance-plot}
+# Figures show the lumped 3-level stance; tables keep the raw four levels.
+p_stance <- d |>
+  count(stance = stance_lump(stance)) |>
+  mutate(pct = 100 * n / sum(n)) |>
+  ggplot(aes(n, fct_rev(stance), fill = stance)) +
   geom_col(width = 0.7) +
   geom_text(
     aes(label = sprintf("%s (%.0f%%)", format(n, big.mark = ","), pct)),
@@ -681,18 +687,22 @@ p_stance <- stance_summary |>
     labels = scales::comma,
     expand = expansion(mult = c(0, 0.15))
   ) +
-  scale_y_discrete(labels = str_to_title) +
   labs(
     title = "Stance toward the proposed rule",
-    subtitle = if (has_llm) {
+    subtitle = paste0(
       sprintf(
-        "LLM-classified (GPT-4o-mini; %s of %s comments, keyword fallback for the rest)",
-        format(n_llm, big.mark = ","),
+        "All %s comments classified by GPT-4o-mini",
         format(n_total, big.mark = ",")
-      )
-    } else {
-      "Keyword heuristic — approximate"
-    },
+      ),
+      if (n_unclassified > 0) {
+        sprintf(
+          " (except %s newer comments pending classification, shown as unclear)",
+          format(n_unclassified, big.mark = ",")
+        )
+      } else {
+        ""
+      }
+    ),
     x = "Comments",
     y = NULL
   ) +
@@ -723,7 +733,7 @@ stance_kind <- d |>
     values_from = n,
     values_fill = 0
   ) |>
-  mutate(Total = original + `form letter` + `attachment stub`) |>
+  mutate(Total = rowSums(across(where(is.numeric)))) |>
   arrange(desc(Total))
 
 stance_kind |>
@@ -731,21 +741,14 @@ stance_kind |>
   kable(format.args = list(big.mark = ","))
 
 p_stance_kind <- d |>
-  mutate(
-    stance = factor(
-      stance,
-      levels = rev(c("oppose", "mixed", "unclear", "support"))
-    )
-  ) |>
-  count(stance, comment_kind) |>
-  ggplot(aes(n, stance, fill = comment_kind)) +
+  count(stance = stance_lump(stance), comment_kind) |>
+  ggplot(aes(n, fct_rev(stance), fill = comment_kind)) +
   geom_col() +
   scale_fill_manual(values = kind_cols, name = NULL) +
   scale_x_continuous(
     labels = scales::comma,
     expand = expansion(mult = c(0, 0.05))
   ) +
-  scale_y_discrete(labels = str_to_title) +
   labs(
     title = "Stance by comment kind",
     subtitle = "Form letters dominate the support column; opposition is mostly original text",
@@ -804,19 +807,15 @@ p_sc <- d |>
       "Cites a section",
       "No section cited"
     ),
-    stance = factor(stance, levels = c("oppose", "mixed", "unclear", "support"))
+    stance = stance_lump(stance)
   ) |>
   count(cites, stance) |>
   group_by(cites) |>
   mutate(pct = n / sum(n)) |>
   ungroup() |>
   ggplot(aes(pct, cites, fill = stance)) +
-  geom_col() +
-  scale_fill_manual(
-    values = stance_cols,
-    name = "Stance",
-    labels = str_to_title
-  ) +
+  geom_col(width = 0.5) +
+  scale_fill_manual(values = stance_cols, name = "Stance") +
   scale_x_continuous(labels = scales::percent, expand = c(0, 0)) +
   labs(
     title = "Stance by whether the comment cites a specific section",
@@ -827,22 +826,6 @@ p_sc <- d |>
   theme_omb_v
 save_plot(p_sc, "06_stance_by_citation.png", w = 9, h = 3.5)
 ```
-
-### Keyword heuristic vs. LLM
-
-```{r stance-kw-vs-llm}
-if (has_llm) {
-  cmp_kl <- d |> filter(!is.na(llm_stance))
-  agree_pct <- 100 * mean(cmp_kl$stance_kw == cmp_kl$llm_stance)
-  flows <- cmp_kl |>
-    filter(stance_kw != llm_stance) |>
-    count(`Keyword said` = stance_kw, `LLM said` = llm_stance, sort = TRUE) |>
-    head(5)
-  kable(flows, format.args = list(big.mark = ","))
-}
-```
-
-`r if (has_llm) sprintf("The two measures agree on **%.1f%%** of classified comments. The dominant correction runs one way: the heuristic parked terse or rhetorically indirect comments in \"unclear\", and the LLM resolves almost all of them as opposition. The keyword layer remains useful as a fast, transparent cross-check and as the fallback for newly posted comments awaiting classification.", agree_pct)`
 
 ## Who commented, and what do they focus on?
 
@@ -913,20 +896,13 @@ if (has_llm) {
     filter(!is.na(primary_concern)) |>
     mutate(
       concern = concern_labels[primary_concern],
-      stance = factor(
-        stance,
-        levels = c("oppose", "mixed", "unclear", "support")
-      )
+      stance = stance_lump(stance)
     ) |>
     count(concern, stance) |>
     mutate(concern = fct_reorder(concern, n, sum)) |>
     ggplot(aes(n, concern, fill = stance)) +
     geom_col() +
-    scale_fill_manual(
-      values = stance_cols,
-      name = "Stance",
-      labels = str_to_title
-    ) +
+    scale_fill_manual(values = stance_cols, name = "Stance") +
     scale_x_continuous(
       labels = scales::comma,
       expand = expansion(mult = c(0, 0.05))
@@ -961,7 +937,7 @@ The per-comment flags and summary tables are written back to `data/` so other
 tools (or a future LLM-based stance pass) can build on them.
 
 ```{r save}
-#| code-fold: false
+#| code-fold: true
 analyzed <- bind_cols(
   d |>
     select(
@@ -974,23 +950,15 @@ analyzed <- bind_cols(
       n_char,
       n_word,
       withdrawn,
-      oppose_hits,
-      support_hits,
-      neg_tone,
-      pos_tone,
-      stance_basis,
-      stance_kw,
       stance,
-      any_of(c(
-        "llm_stance",
-        "commenter_type",
-        "primary_concern",
-        "personal_impact",
-        "intensity"
-      )),
+      commenter_type,
+      primary_concern,
+      personal_impact,
+      intensity,
       n_copies,
       is_unique_text,
-      comment_kind
+      comment_kind,
+      text_source
     ),
   sec_flags,
   topic_flags
@@ -1023,10 +991,19 @@ if (has_llm) {
 # 1. Download comments (rolling; run from project root)
 Rscript code/download_comments.R      # or code/update.R after a new batch
 
-# 2. Consolidate raw .rds files -> data/comments_full.parquet
+# 2. Fetch + extract attachments for "see attached" stub comments
+Rscript code/fetch_attachments.R      # API listings + file downloads
+Rscript code/extract_attachments.R    # PDF -> markdown via markitdown
+
+# 3. Consolidate raw .rds files -> data/comments_full.parquet
+#    (substitutes attachment text into stub comments)
 Rscript code/consolidate.R
 
-# 3. Render this report (does the analysis inline)
+# 4. LLM classification (OpenAI Batch API; resumable checkpoints)
+PROVIDER=openai CLASSIFY_N=0 Rscript code/classify_comments.R
+Rscript code/classify_attachments.R   # re-label substituted comments
+
+# 5. Render this report (does the analysis inline)
 quarto render index.qmd
 ```
 
@@ -1036,7 +1013,7 @@ analysis.
 
 ---
 
-::: {.callout-note collapse="true"}
+::: {.callout-note collapse="false"}
 ## Session info
 ```{r session}
 sessionInfo()

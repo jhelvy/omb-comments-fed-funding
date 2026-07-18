@@ -43,6 +43,7 @@ data/bakeoff_meta.csv
 # Quarto render artifacts
 /.quarto/
 index_files/
+index_cache/
 /_site/
 Rplots.pdf
 

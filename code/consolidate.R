@@ -88,11 +88,65 @@ comments <- bind_rows(rows) |>
     withdrawn    = withdrawn == "TRUE",
     page_count   = suppressWarnings(as.integer(page_count)),
     comment      = ifelse(is.na(comment), "", comment),
-    comment_clean = clean_html(comment),
-    n_char       = nchar(comment_clean),
-    n_word       = str_count(comment_clean, "\\S+")
+    comment_clean = clean_html(comment)
   ) |>
   arrange(id)
+
+# ---------------------------------------------------------------------------
+# Attachment substitution: comments whose text is empty or just points to an
+# attachment ("See attached file(s)") get comment_clean replaced with the
+# extracted attachment text — that is the commenter's real statement, and this
+# way every downstream metric (word counts, dedup, classification) uses it.
+# Attachment text comes from code/fetch_attachments.R + extract_attachments.R
+# (markitdown .md files). Stub rule kept in sync with fetch_attachments.R.
+# ---------------------------------------------------------------------------
+
+att_text_dir <- "attachments/text"
+MIN_ATT_CHARS <- 100L   # below this the extraction is an unreadable scan
+
+stub_rx <- regex(
+  "see (the )?attach|attached (letter|comment|file|document|pdf)|in the attach|attachment for",
+  ignore_case = TRUE
+)
+is_stub <- !nzchar(comments$comment_clean) |
+  (str_count(comments$comment_clean, "\\S+") <= 60 &
+     str_detect(comments$comment_clean, stub_rx))
+
+read_attachment_text <- function(id) {
+  fs <- sort(list.files(att_text_dir, pattern = paste0("^", id, "_\\d+\\.md$"),
+                        full.names = TRUE))
+  if (length(fs) == 0) return(NA_character_)
+  txt <- paste(vapply(
+    fs, function(f) paste(readLines(f, warn = FALSE), collapse = "\n"), ""
+  ), collapse = "\n\n")
+  # markitdown output occasionally contains invalid UTF-8 byte sequences and
+  # Unicode noncharacters (U+FFFE/U+FFFF), which break tolower()/regex
+  # downstream — strip both.
+  txt <- iconv(txt, "UTF-8", "UTF-8", sub = "")
+  txt <- str_squish(str_remove_all(txt, "[\\x01-\\x08\\x0b\\x0c\\x0e-\\x1f\\ufff0-\\uffff]"))
+  if (is.na(txt) || nchar(txt) < MIN_ATT_CHARS) NA_character_ else txt
+}
+
+comments$text_source <- "comment"
+if (dir.exists(att_text_dir)) {
+  att_txt <- vapply(comments$id[is_stub], read_attachment_text, "")
+  hit <- !is.na(att_txt)
+  comments$comment_clean[is_stub][hit] <- att_txt[hit]
+  comments$text_source[is_stub][hit]   <- "attachment"
+  message(sprintf(
+    "Attachment substitution: %s of %s stub comments now use their attachment text.",
+    format(sum(hit), big.mark = ","), format(sum(is_stub), big.mark = ",")))
+} else {
+  message("WARN: ", att_text_dir, " not found — stub comments keep their ",
+          "placeholder text. Sync attachments/ (pCloud) or run ",
+          "code/fetch_attachments.R + code/extract_attachments.R.")
+}
+
+comments <- comments |>
+  mutate(
+    n_char = nchar(comment_clean),
+    n_word = str_count(comment_clean, "\\S+")
+  )
 
 write_parquet(comments, out_parquet)
 saveRDS(comments, out_rds)

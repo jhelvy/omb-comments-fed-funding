@@ -107,9 +107,48 @@ All R scripts live in `code/` and are run from the **project root**
   extracted, median 7.4k chars; 16 near-empty (1.4%) are image-only scans
   (PNG/JPG originals, no DOCX alternate) — DECISION (Jul 18): ignore these,
   they stay "unclear"/unknown; no OCR.**
-  Later (ON HOLD per user, Jul 18 — figures being updated on another machine;
-  don't fold in yet): classify the extracted texts with the existing 4o-mini
-  setup and merge into the report (stubs currently sit in stance "unclear").
+- **ATTACHMENTS FOLDED IN (Jul 18):** `consolidate.R` now substitutes the
+  extracted attachment text into `comment_clean` for stub comments
+  (1,143 of 1,160; `text_source` column = "comment"/"attachment"), so length,
+  dedup, and classification all use the commenter's real statement. It also
+  sanitizes markitdown output (invalid UTF-8 + U+FFFF noncharacters broke
+  `tolower()`). `code/classify_attachments.R` re-classified the substituted
+  texts from attachment content ($0.35, 1,071 unique) →
+  `data/comments_llm_openai_attachments.parquet`; `index.qmd` overlays those
+  labels over the main run's. Attachment texts: oppose 1,085 / mixed 45 /
+  unclear 10 / support 3; nonprofit_advocacy jumps (186) — these are the org
+  letters. Post-overlay docket stance: **oppose 93.9%, support 5.3%, unclear
+  0.5%, mixed 0.3%**. "attachment stub" kind now = unresolved only (~35:
+  nothing attached / restricted / unreadable). One attachment PDF is itself a
+  54-copy form letter (caught by dedup). Report re-rendered + verified.
+  NOTE: on a machine without `attachments/` synced, consolidate.R warns and
+  keeps stub text — sync attachments/ (pCloud) before re-consolidating.
+- **Report polish (Jul 18):** the 35 unresolved attachment stubs are now
+  **dropped from the analysis entirely** (overview notes the exclusion;
+  comment kinds = original/form letter only). Figures show a lumped 3-level
+  stance via `stance_lump()` (Oppose, Support, Mixed / unclear); tables keep
+  the raw 4 levels. Plot 01 stacked by comment kind; plot 05 labels are
+  2-line geom_labels; bars flush to x-axis on 01/05. top-templates table:
+  Stance column (from llm_stance) instead of Kind.
+- **Keyword heuristic ARCHIVED (Jul 18):** every comment carries an LLM label
+  (stance_basis was 100% "llm"), so the keyword/tone fallback never fired.
+  Removed from index.qmd (stance = llm_stance directly; regexes, stance_kw,
+  stance_basis, hits columns, and the kw-vs-LLM section all gone); preserved
+  as standalone `code/stance_keywords_archive.R` (prints kw stance + agreement
+  vs LLM, last 73.0%). index.qmd now HARD-STOPS if the LLM parquet is missing
+  (report is meaningless without it); comments newer than the last classify
+  run count as "unclear" and are flagged in the 02_stance subtitle.
+  Count reconciliation (Jul 18): API lists 54,011; 53,991 on disk; gap = 10
+  unlistable withdrawn + 10 permanent HTTP-500 (19395–19404, re-verified
+  still 500). 53,991 − 35 excluded stubs = 53,956 analyzed. Rolling-release
+  callout now documents the 20 unretrievable.
+- **index.qmd caching (Jul 18):** `knitr::opts_chunk$set(autodep = TRUE)` +
+  `cache.extra: file.mtime(...)` on setup; heavy compute split from plots
+  (`stance`/`stance-plot`, `sections`/`sections-plot`, `topics`/`topics-plot`).
+  Editing a figure chunk re-renders in ~7s. GOTCHAS: (1) after
+  `--cache-refresh` the NEXT render re-runs everything once (autodep keys
+  stabilize), then it's fast; (2) cached-setup side effects don't replay, so
+  every plot must add an explicit `theme_omb_*` — never rely on `theme_set()`.
 - `code/classify_common.R` — shared taxonomy/prompt/chat builder for the LLM scripts
 - `code/classify_comments.R` — LLM batch classify (`PROVIDER` toggle: Haiku 4.5 / GPT-4o-mini) → `data/comments_llm_<provider>.parquet`
 - `code/bakeoff.R` — Haiku vs GPT-4o-mini on one fixed sample; writes per-field label + adjudicate sheets
