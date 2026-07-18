@@ -27,6 +27,7 @@ library(tidyr)
 library(stringr)
 library(forcats)
 library(ggplot2)
+library(cowplot)
 library(arrow)
 library(knitr)
 
@@ -90,15 +91,25 @@ if (has_llm) {
   n_llm <- sum(!is.na(d$llm_stance))
 }
 
-theme_omb <- theme_minimal(base_size = 13) +
-  theme(
-    plot.title = element_text(face = "bold"),
-    plot.subtitle = element_text(color = "grey40"),
-    plot.caption = element_text(color = "grey55", size = 9),
-    panel.grid.minor = element_blank(),
-    axis.title.y = element_blank()
-  )
-theme_set(theme_omb)
+font <- "Roboto Condensed"
+
+# Common styling shared by every figure (jp-ggplot conventions): solid white
+# background, title/caption flush to the plot edge, italic grey caption.
+theme_common <- theme(
+  plot.title.position = "plot",
+  plot.caption.position = "plot",
+  plot.title = element_text(face = "bold"),
+  plot.subtitle = element_text(color = "grey40"),
+  plot.caption = element_text(color = "grey55", size = 9, hjust = 0, face = "italic"),
+  panel.grid.minor = element_blank(),
+  panel.background = element_rect(fill = "white", color = NA),
+  plot.background = element_rect(fill = "white", color = NA)
+)
+# Pick the cowplot minimal theme by gridline direction (jp-ggplot convention):
+theme_omb_h <- theme_minimal_hgrid(font_family = font) + theme_common # vertical bars
+theme_omb_v <- theme_minimal_vgrid(font_family = font) + theme_common # horizontal bars
+theme_omb_g <- theme_minimal_grid(font_family = font) + theme_common  # scatter / faceted
+theme_set(theme_omb_h)
 stance_cols <- c(
   oppose = "#b2182b",
   support = "#2166ac",
@@ -236,11 +247,13 @@ p_len <- len_d |>
     data = spikes, aes(xintercept = n_word),
     linetype = "dashed", color = "grey40", linewidth = 0.3
   ) +
-  geom_text(
-    data = spikes, aes(x = n_word + 10, y = y_lab, label = label),
-    hjust = 0, size = 3.3, color = "grey20"
+  geom_label(
+    data = spikes, aes(x = n_word + 15, y = y_lab, label = label),
+    hjust = 0, size = 3.1, color = "grey20", family = font,
+    fill = "white", label.size = 0, label.padding = unit(0.12, "lines")
   ) +
   scale_fill_manual(values = kind_cols, name = NULL) +
+  scale_x_continuous(expand = expansion(mult = c(0.01, 0.08))) +
   labs(
     title = "Comment length distribution",
     subtitle = paste0(
@@ -251,7 +264,8 @@ p_len <- len_d |>
     x = "Words per comment",
     y = "Comments"
   ) +
-  theme(axis.title.y = element_text(), legend.position = c(0.85, 0.5))
+  theme_omb_h +
+  theme(legend.position = c(0.85, 0.5))
 save_plot(p_len, "05_comment_length.png", h = 5)
 ```
 
@@ -384,14 +398,18 @@ p_sec <- section_summary |>
   mutate(lab = fct_reorder(paste0(section, " — ", label), n)) |>
   ggplot(aes(n, lab)) +
   geom_col(fill = "#2166ac") +
-  geom_text(aes(label = format(n, big.mark = ",")), hjust = -0.15, size = 3.3) +
+  geom_text(
+    aes(label = format(n, big.mark = ",")),
+    hjust = -0.15, size = 3.3, family = font
+  ) +
   scale_x_continuous(expand = expansion(mult = c(0, 0.12))) +
   labs(
     title = "2 CFR 200.xxx sections cited in comments",
     x = "Comments citing section",
     y = NULL,
     caption = "A comment is flagged whenever it names the section number."
-  )
+  ) +
+  theme_omb_v
 save_plot(p_sec, "03_sections_cited.png", w = 10, h = 7)
 ```
 
@@ -459,7 +477,8 @@ p_top <- topic_summary |>
   geom_text(
     aes(label = sprintf("%s (%.0f%%)", format(n, big.mark = ","), pct)),
     hjust = -0.1,
-    size = 3.3
+    size = 3.3,
+    family = font
   ) +
   scale_x_continuous(expand = expansion(mult = c(0, 0.15))) +
   labs(
@@ -467,7 +486,8 @@ p_top <- topic_summary |>
     x = "Comments mentioning theme",
     y = NULL,
     caption = "Keyword-based; a comment can mention several themes."
-  )
+  ) +
+  theme_omb_v
 save_plot(p_top, "04_topics.png", w = 10, h = 6.5)
 ```
 
@@ -614,17 +634,19 @@ stance_summary <- d |>
 
 p_stance <- stance_summary |>
   mutate(
-    stance = factor(stance, levels = c("oppose", "mixed", "unclear", "support"))
+    stance = factor(stance, levels = rev(c("oppose", "mixed", "unclear", "support")))
   ) |>
-  ggplot(aes(stance, n, fill = stance)) +
+  ggplot(aes(n, stance, fill = stance)) +
   geom_col(width = 0.7) +
   geom_text(
     aes(label = sprintf("%s (%.0f%%)", format(n, big.mark = ","), pct)),
-    vjust = -0.4,
-    size = 4
+    hjust = -0.1,
+    size = 4,
+    family = font
   ) +
   scale_fill_manual(values = stance_cols, guide = "none") +
-  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  scale_x_continuous(labels = scales::comma, expand = expansion(mult = c(0, 0.15))) +
+  scale_y_discrete(labels = str_to_title) +
   labs(
     title = "Stance toward the proposed rule",
     subtitle = if (has_llm) {
@@ -635,10 +657,10 @@ p_stance <- stance_summary |>
     } else {
       "Keyword heuristic — approximate"
     },
-    x = NULL,
-    y = "Comments"
+    x = "Comments",
+    y = NULL
   ) +
-  theme(axis.title.y = element_text())
+  theme_omb_v
 save_plot(p_stance, "02_stance.png", w = 8, h = 5)
 ```
 
@@ -681,12 +703,14 @@ p_stance_kind <- d |>
   geom_col() +
   scale_fill_manual(values = kind_cols, name = NULL) +
   scale_x_continuous(labels = scales::comma, expand = expansion(mult = c(0, 0.05))) +
+  scale_y_discrete(labels = str_to_title) +
   labs(
     title = "Stance by comment kind",
     subtitle = "Form letters dominate the support column; opposition is mostly original text",
     x = "Comments",
     y = NULL
-  )
+  ) +
+  theme_omb_v
 save_plot(p_stance_kind, "07_stance_by_kind.png", w = 9, h = 4)
 ```
 
@@ -746,14 +770,15 @@ p_sc <- d |>
   ungroup() |>
   ggplot(aes(pct, cites, fill = stance)) +
   geom_col() +
-  scale_fill_manual(values = stance_cols, name = "Stance") +
+  scale_fill_manual(values = stance_cols, name = "Stance", labels = str_to_title) +
   scale_x_continuous(labels = scales::percent, expand = c(0, 0)) +
   labs(
     title = "Stance by whether the comment cites a specific section",
     subtitle = "Section-citing comments tend to be more detailed submissions",
     x = NULL,
     y = NULL
-  )
+  ) +
+  theme_omb_v
 save_plot(p_sc, "06_stance_by_citation.png", w = 9, h = 3.5)
 ```
 
@@ -782,13 +807,29 @@ affects them directly.
 
 ```{r commenter-type}
 if (has_llm) {
+  commenter_labels <- c(
+    individual = "Individual",
+    researcher_academic = "Researcher / academic",
+    student = "Student",
+    healthcare = "Healthcare",
+    industry_business = "Industry / business",
+    nonprofit_advocacy = "Nonprofit / advocacy",
+    government = "Government",
+    other = "Other",
+    unclear = "Unclear"
+  )
   p_who <- d |>
     filter(!is.na(commenter_type)) |>
     count(commenter_type, sort = TRUE) |>
-    mutate(commenter_type = fct_reorder(commenter_type, n)) |>
+    mutate(commenter_type = fct_reorder(
+      coalesce(commenter_labels[commenter_type], commenter_type), n
+    )) |>
     ggplot(aes(n, commenter_type)) +
     geom_col(fill = "#2166ac") +
-    geom_text(aes(label = format(n, big.mark = ",")), hjust = -0.1, size = 3.3) +
+    geom_text(
+      aes(label = format(n, big.mark = ",")),
+      hjust = -0.1, size = 3.3, family = font
+    ) +
     scale_x_continuous(
       labels = scales::comma,
       expand = expansion(mult = c(0, 0.12))
@@ -798,7 +839,8 @@ if (has_llm) {
       subtitle = "Self-identification in the comment text (LLM-classified)",
       x = "Comments",
       y = NULL
-    )
+    ) +
+    theme_omb_v
   save_plot(p_who, "08_commenter_type.png", w = 9, h = 5)
 }
 ```
@@ -826,7 +868,7 @@ if (has_llm) {
     mutate(concern = fct_reorder(concern, n, sum)) |>
     ggplot(aes(n, concern, fill = stance)) +
     geom_col() +
-    scale_fill_manual(values = stance_cols, name = "Stance") +
+    scale_fill_manual(values = stance_cols, name = "Stance", labels = str_to_title) +
     scale_x_continuous(
       labels = scales::comma,
       expand = expansion(mult = c(0, 0.05))
@@ -836,7 +878,8 @@ if (has_llm) {
       subtitle = "Primary concern (LLM-classified), colored by stance",
       x = "Comments",
       y = NULL
-    )
+    ) +
+    theme_omb_v
   save_plot(p_concern, "09_primary_concern.png", w = 10, h = 5.5)
 }
 ```
