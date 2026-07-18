@@ -66,6 +66,30 @@ kind_cols <- c(
   "attachment stub" = "grey65"
 )
 
+# LLM classification (gpt-4o-mini via code/classify_comments.R; validated at
+# 97.7% agreement with 300 hand-labeled comments). Joined when the file exists;
+# comments not yet classified (new rolling releases) fall back to the keyword
+# heuristic in the stance section below.
+llm_path <- "data/comments_llm_openai.parquet"
+has_llm <- file.exists(llm_path)
+if (has_llm) {
+  d <- d |>
+    left_join(
+      read_parquet(llm_path) |>
+        select(
+          id,
+          llm_stance = stance,
+          commenter_type,
+          primary_concern,
+          personal_impact,
+          intensity
+        ) |>
+        mutate(across(where(is.factor), as.character)),
+      by = "id"
+    )
+  n_llm <- sum(!is.na(d$llm_stance))
+}
+
 theme_omb <- theme_minimal(base_size = 13) +
   theme(
     plot.title = element_text(face = "bold"),
@@ -453,16 +477,15 @@ of **merit / peer review**.
 
 ## Stance toward the rule
 
-::: {.callout-warning}
-## This is a keyword heuristic, not ground truth
-Stance is scored in two transparent layers: (1) **explicit** high-precision
-phrases that name the rule ("oppose this rule", "support the proposal"), and
-(2) a **tone fallback** — net negative vs. positive language — for comments with
-no explicit phrase. It is directionally reliable here (virtually every comment
-is *about* the rule) but conflates sentiment with stance for the fallback cases.
-The "unclear" residual is mostly terse or rhetorically indirect opposition. **For
-a publication-grade measure, run an LLM classifier over `comment_clean`** and
-treat these counts as a fast approximation.
+::: {.callout-note}
+## How stance is measured
+Stance comes from an **LLM classifier** (GPT-4o-mini via the Batch API; prompt
+and taxonomy in `code/classify_common.R`). Each *unique* comment text is
+classified once and the label reused for every verbatim copy. Validation: the
+model agrees with **97.7% of 300 hand-labeled comments** (293/300), and it never
+missed a true support comment in that sample. A transparent keyword heuristic
+(explicit phrases + tone fallback) is retained below as a cross-check and as the
+fallback for any comment posted after the last classification run.
 :::
 
 ```{r stance}
@@ -574,12 +597,15 @@ stance_tone <- case_when(
   d$pos_tone > d$neg_tone ~ "support",
   TRUE ~ NA_character_
 )
+d$stance_kw <- coalesce(stance_explicit, stance_tone, "unclear")
 d$stance_basis <- case_when(
+  has_llm & !is.na(d$llm_stance) ~ "llm",
   !is.na(stance_explicit) ~ "explicit",
   !is.na(stance_tone) ~ "tone",
   TRUE ~ "none"
 )
-d$stance <- coalesce(stance_explicit, stance_tone, "unclear")
+# LLM label where available; keyword heuristic for anything not yet classified.
+d$stance <- if (has_llm) coalesce(d$llm_stance, d$stance_kw) else d$stance_kw
 
 stance_summary <- d |>
   count(stance) |>
@@ -601,7 +627,14 @@ p_stance <- stance_summary |>
   scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
   labs(
     title = "Stance toward the proposed rule",
-    subtitle = "Keyword heuristic — approximate (see caveat above)",
+    subtitle = if (has_llm) {
+      sprintf(
+        "LLM-classified (GPT-4o-mini; %s of %s comments, keyword fallback for the rest)",
+        format(n_llm, big.mark = ","), format(n_total, big.mark = ",")
+      )
+    } else {
+      "Keyword heuristic — approximate"
+    },
     x = NULL,
     y = "Comments"
   ) +
@@ -724,6 +757,103 @@ p_sc <- d |>
 save_plot(p_sc, "06_stance_by_citation.png", w = 9, h = 3.5)
 ```
 
+### Keyword heuristic vs. LLM
+
+```{r stance-kw-vs-llm}
+if (has_llm) {
+  cmp_kl <- d |> filter(!is.na(llm_stance))
+  agree_pct <- 100 * mean(cmp_kl$stance_kw == cmp_kl$llm_stance)
+  flows <- cmp_kl |>
+    filter(stance_kw != llm_stance) |>
+    count(`Keyword said` = stance_kw, `LLM said` = llm_stance, sort = TRUE) |>
+    head(5)
+  kable(flows, format.args = list(big.mark = ","))
+}
+```
+
+`r if (has_llm) sprintf("The two measures agree on **%.1f%%** of classified comments. The dominant correction runs one way: the heuristic parked terse or rhetorically indirect comments in \"unclear\", and the LLM resolves almost all of them as opposition. The keyword layer remains useful as a fast, transparent cross-check and as the fallback for newly posted comments awaiting classification.", agree_pct)`
+
+## Who commented, and what do they focus on?
+
+Fields from the same LLM classification pass: who the commenter appears to be
+(as they self-identify), the single provision or theme their comment focuses on
+most, how strongly the stance is expressed, and whether they say the rule
+affects them directly.
+
+```{r commenter-type}
+if (has_llm) {
+  p_who <- d |>
+    filter(!is.na(commenter_type)) |>
+    count(commenter_type, sort = TRUE) |>
+    mutate(commenter_type = fct_reorder(commenter_type, n)) |>
+    ggplot(aes(n, commenter_type)) +
+    geom_col(fill = "#2166ac") +
+    geom_text(aes(label = format(n, big.mark = ",")), hjust = -0.1, size = 3.3) +
+    scale_x_continuous(
+      labels = scales::comma,
+      expand = expansion(mult = c(0, 0.12))
+    ) +
+    labs(
+      title = "Who commented?",
+      subtitle = "Self-identification in the comment text (LLM-classified)",
+      x = "Comments",
+      y = NULL
+    )
+  save_plot(p_who, "08_commenter_type.png", w = 9, h = 5)
+}
+```
+
+```{r primary-concern}
+if (has_llm) {
+  concern_labels <- c(
+    political_review = "Political review of merit decisions (§200.205)",
+    termination = "Termination 'in the national interest' (§200.340)",
+    funding_cuts = "Loss/reduction of research funding",
+    foreign_collaboration = "Limits on international collaboration (§200.220)",
+    cost_restrictions = "Publication/conference/indirect cost limits",
+    dei_gender = "DEI, gender, or abortion-related restrictions",
+    unscientific_ideological = "Injecting ideology/politics into science",
+    admin_burden = "Administrative burden",
+    other = "Other / general"
+  )
+  p_concern <- d |>
+    filter(!is.na(primary_concern)) |>
+    mutate(
+      concern = concern_labels[primary_concern],
+      stance = factor(stance, levels = c("oppose", "mixed", "unclear", "support"))
+    ) |>
+    count(concern, stance) |>
+    mutate(concern = fct_reorder(concern, n, sum)) |>
+    ggplot(aes(n, concern, fill = stance)) +
+    geom_col() +
+    scale_fill_manual(values = stance_cols, name = "Stance") +
+    scale_x_continuous(
+      labels = scales::comma,
+      expand = expansion(mult = c(0, 0.05))
+    ) +
+    labs(
+      title = "What does each comment focus on most?",
+      subtitle = "Primary concern (LLM-classified), colored by stance",
+      x = "Comments",
+      y = NULL
+    )
+  save_plot(p_concern, "09_primary_concern.png", w = 10, h = 5.5)
+}
+```
+
+```{r intensity-impact}
+if (has_llm) {
+  intensity_tbl <- d |>
+    filter(!is.na(intensity)) |>
+    count(Intensity = intensity) |>
+    mutate(`%` = round(100 * n / sum(n), 1)) |>
+    arrange(desc(n))
+  kable(intensity_tbl, format.args = list(big.mark = ","))
+}
+```
+
+`r if (has_llm) sprintf("**%.0f%%** of classified comments say the rule would directly affect the commenter, their work, or their institution (personal_impact = TRUE).", 100 * mean(d$personal_impact, na.rm = TRUE))`
+
 ## Save derived data
 
 The per-comment flags and summary tables are written back to `data/` so other
@@ -748,7 +878,12 @@ analyzed <- bind_cols(
       neg_tone,
       pos_tone,
       stance_basis,
+      stance_kw,
       stance,
+      any_of(c(
+        "llm_stance", "commenter_type", "primary_concern",
+        "personal_impact", "intensity"
+      )),
       n_copies,
       is_unique_text,
       comment_kind
@@ -766,6 +901,16 @@ readr::write_csv(section_summary, "data/summary_sections.csv")
 readr::write_csv(topic_summary, "data/summary_topics.csv")
 readr::write_csv(stance_summary, "data/summary_stance.csv")
 readr::write_csv(stance_kind, "data/summary_stance_by_kind.csv")
+if (has_llm) {
+  readr::write_csv(
+    count(filter(d, !is.na(commenter_type)), commenter_type, sort = TRUE),
+    "data/summary_commenter_type.csv"
+  )
+  readr::write_csv(
+    count(filter(d, !is.na(primary_concern)), primary_concern, sort = TRUE),
+    "data/summary_primary_concern.csv"
+  )
+}
 ```
 
 ## Reproducing this report

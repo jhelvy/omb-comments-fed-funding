@@ -39,11 +39,22 @@ re-fetched). No full redownload is ever needed.
   (commenter_type, intensity).
 - **DECISION (Jul 17): run 4o-mini ONLY for now** (stance is the core question and
   it wins there); re-evaluate with a Haiku run later if the other fields are needed
-  — `merge_llm.R` is ready for that hybrid. Full 4o-mini batch run LAUNCHED
-  Jul 17 evening (45,112 unique texts → `data/comments_llm_openai.parquet`,
-  expanded to all 52,294 ids with `rep_id`/`n_copies`/`form_letter`). Resumable:
-  progress checkpoints to `data/classify_batch_openai.json` — re-run the same
-  command if interrupted.
+  — `merge_llm.R` is ready for that hybrid.
+- **CLASSIFICATION DONE (Jul 18):** `data/comments_llm_openai.parquet` — 46,697
+  unique texts → 53,983 comments, $7.48, 0 failures, 97.7% agreement with the 300
+  hand labels. Stance: oppose 92.0%, support 5.3% (2,381 of 2,846 = one form
+  letter; only 465 original-text support), unclear 2.5%, mixed 0.3%. All big
+  templates labeled correctly. NOTE: OpenAI batch files cap at 200MB →
+  `classify_comments.R` submits in 15k-prompt chunks (`classify_batch_openai_01..04.json`);
+  ellmer silently hangs on a failed batch (check the checkpoint json `status`
+  field if a run seems stuck) and doesn't retry transient 504s on results
+  download — wrap re-runs in a retry loop; checkpoints make re-runs free.
+- **Report wired to LLM fields (Jul 18):** `index.qmd` joins the parquet in setup;
+  `stance` = LLM label with keyword fallback (`stance_kw`) for unclassified
+  comments (`stance_basis` = "llm"/"explicit"/"tone"/"none"); new sections:
+  keyword-vs-LLM cross-check, "Who commented" (commenter_type), primary_concern
+  × stance, intensity + personal_impact. New outputs: plots 08/09,
+  `summary_commenter_type.csv`, `summary_primary_concern.csv`.
 - **Dedup (Jul 17):** identical texts (form letters) are classified ONCE.
   `dedup_key()`/`dedup_map()` in `classify_common.R`; `prep_comments()` dedups by
   default (bakeoff.R pins `dedup = FALSE` to keep its frozen sample). 52,294
@@ -67,9 +78,11 @@ re-fetched). No full redownload is ever needed.
   cheap models; stance from 4o-mini, rest Haiku); optionally escalate only
   model-disagreement rows to Sonnet (~10% of rows, ~$10) instead of ever running a
   big model on everything.
-- **Next:** full classify runs (both providers), merge (stance from openai, rest
-  from Haiku), hand-check labels of the ~15 templates with ≥50 copies, fold LLM
-  fields into report + blog.
+- **Next:** blog post from the report findings; optionally a Haiku run +
+  `merge_llm.R` for higher-quality non-stance fields; after each new comment
+  batch: `update.R` → `consolidate.R` → delete `data/classify_batch_openai_*.json`
+  and re-run classify (a changed corpus means a fresh batch, ~$8 per full pass) →
+  re-render `index.qmd`.
 - **Rolling release:** don't re-scrape yet; run `code/update.R` when a new batch posts.
 
 ## Key Files

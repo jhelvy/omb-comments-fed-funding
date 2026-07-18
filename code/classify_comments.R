@@ -50,13 +50,27 @@ if (test_n > 0 && test_n < nrow(d)) {
 chat    <- build_chat(provider)
 prompts <- build_prompts(d$text)
 
-message("Submitting batch (async; may take a while)...")
-res <- batch_chat_structured(
-  chat, prompts = prompts, path = batch_path, type = classify_type,
-  include_tokens = TRUE, include_cost = TRUE
-)
+# OpenAI caps a batch input file at 200MB; 45k+ structured requests exceed it
+# (each JSONL line repeats the schema). Submit in chunks, each with its own
+# resumable checkpoint, and row-bind the results in order.
+CHUNK_SIZE <- 15000L
+chunks <- split(seq_along(prompts), ceiling(seq_along(prompts) / CHUNK_SIZE))
+message(sprintf("Submitting %d batch chunk(s) (async; may take a while)...",
+                length(chunks)))
+res <- bind_rows(lapply(seq_along(chunks), function(i) {
+  chunk_path <- if (length(chunks) == 1) batch_path else {
+    sub("\\.json$", sprintf("_%02d.json", i), batch_path)
+  }
+  message(sprintf("--- chunk %d/%d (%s prompts) -> %s",
+                  i, length(chunks),
+                  format(length(chunks[[i]]), big.mark = ","), chunk_path))
+  as_tibble(batch_chat_structured(
+    chat, prompts = prompts[chunks[[i]]], path = chunk_path,
+    type = classify_type, include_tokens = TRUE, include_cost = TRUE
+  ))
+}))
 
-res_unique <- bind_cols(tibble(rep_id = d$id), as_tibble(res))
+res_unique <- bind_cols(tibble(rep_id = d$id), res)
 
 # Expand unique-text results back to one row per comment id. Every comment
 # inherits its representative's classification; n_copies flags form letters.
