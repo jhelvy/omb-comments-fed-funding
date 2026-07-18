@@ -35,4 +35,4 @@ if (file.exists("comments_metadata.rds")) {
 }
 
 # Re-scan metadata (Phase 1), download only new comments (Phase 2), recombine (Phase 3).
-source("download_comments.R")
+source("code/download_comments.R")
